@@ -97,7 +97,9 @@ object ReceiptManager {
         branch: Branch,
         amount: BigDecimal,
         reason: String,
-        cashBoxName: String?,
+        fundingSource: String,
+        businessDate: String,
+        cancelled: Boolean,
         notes: String?,
         previousBalance: BigDecimal,
         newBalance: BigDecimal,
@@ -105,7 +107,6 @@ object ReceiptManager {
         commissionRate: BigDecimal? = null,
         commissionAmount: BigDecimal? = null
     ): String {
-        val dateStr = currentDateTime()
         val formattedAmount = FinancialCalculator.formatCurrency(amount)
         val formattedPrevBalance = FinancialCalculator.formatCurrency(previousBalance)
         val formattedNewBalance = FinancialCalculator.formatCurrency(newBalance)
@@ -113,6 +114,7 @@ object ReceiptManager {
 
         val sb = StringBuilder()
         sb.appendLine("💸 *COMPROBANTE DE ENTREGA DE DINERO*")
+        if (cancelled) sb.appendLine("*ENTREGA ANULADA*")
         sb.appendLine("*$COMPANY_NAME*")
         sb.appendLine("────────────────────────────")
         sb.appendLine("📍 *Banca Receptora:* ${branch.code} — ${branch.name}")
@@ -121,7 +123,7 @@ object ReceiptManager {
         } else if (!branch.operatorName.isNullOrBlank()) {
             sb.appendLine("👤 *Recibe:* ${branch.operatorName}")
         }
-        sb.appendLine("📅 *Fecha y Hora:* $dateStr")
+        sb.appendLine("📅 *Fecha de entrega:* $businessDate")
         sb.appendLine("🔖 *Comprobante:* #ENT-$cleanReceiptId")
         sb.appendLine("────────────────────────────")
         if (grossAmount != null && commissionAmount != null && commissionAmount > BigDecimal.ZERO) {
@@ -132,9 +134,7 @@ object ReceiptManager {
             sb.appendLine("💰 *MONTO ENTREGADO:* $formattedAmount")
         }
         sb.appendLine("🎯 *Motivo / Concepto:* $reason")
-        if (!cashBoxName.isNullOrBlank()) {
-            sb.appendLine("📦 *Origen de Fondos:* $cashBoxName")
-        }
+        sb.appendLine("📦 *Origen de Fondos:* $fundingSource")
         if (!notes.isNullOrBlank()) {
             sb.appendLine("📝 *Observaciones:* $notes")
         }
@@ -142,7 +142,7 @@ object ReceiptManager {
         sb.appendLine("📊 *Balance Previo Banca:* $formattedPrevBalance")
         sb.appendLine("📈 *Nuevo Balance Banca:* $formattedNewBalance")
         sb.appendLine("────────────────────────────")
-        sb.appendLine("✅ *Estado:* Entregado y Contabilizado")
+        sb.appendLine(if (cancelled) "*Estado:* Anulada" else "✅ *Estado:* Entregado y Contabilizado")
         sb.appendLine("_${APP_TAG}_")
 
         return sb.toString().trimEnd()
@@ -210,12 +210,11 @@ object ReceiptManager {
         branch: Branch
     ): String {
         val dateStr = currentDateTime()
-        val formattedBalance = FinancialCalculator.formatCurrency(branch.currentBalance)
-
         val statusText = when {
-            branch.currentBalance > BigDecimal.ZERO -> "⚠️ Saldo pendiente por cobrar"
-            branch.currentBalance < BigDecimal.ZERO -> "🟢 Saldo a favor de la banca (Premios por enviar)"
-            else -> "✅ Al día (Balance en RD$ 0.00)"
+            branch.ownerBalance > BigDecimal.ZERO && branch.operatingDeficit > BigDecimal.ZERO -> "⚠️ Cuenta mixta: existe saldo por cobrar y déficit operativo"
+            branch.operatingDeficit > BigDecimal.ZERO -> "⚠️ Déficit operativo pendiente de aporte"
+            branch.ownerBalance > BigDecimal.ZERO -> "⚠️ Saldo pendiente por cobrar"
+            else -> "✅ Al día"
         }
 
         val sb = StringBuilder()
@@ -231,7 +230,9 @@ object ReceiptManager {
         }
         sb.appendLine("📅 *Fecha de Emisión:* $dateStr")
         sb.appendLine("────────────────────────────")
-        sb.appendLine("💰 *BALANCE ACTUAL:* $formattedBalance")
+        sb.appendLine("💰 *A FAVOR DEL PROPIETARIO:* ${FinancialCalculator.formatCurrency(branch.ownerBalance)}")
+        sb.appendLine("📉 *DÉFICIT OPERATIVO:* ${FinancialCalculator.formatCurrency(branch.operatingDeficit)}")
+        sb.appendLine("📊 *SALDO NETO:* ${FinancialCalculator.formatCurrency(branch.currentBalance)}")
         sb.appendLine("📌 *Condición:* $statusText")
         sb.appendLine("────────────────────────────")
         sb.appendLine("ℹ️ _Cualquier duda o aclaración sobre este balance, favor comunicarse con administración._")
@@ -270,11 +271,12 @@ object ReceiptManager {
                 sb.appendLine("👤 *Dueño:* ${branch.ownerName}")
             }
         }
-        sb.appendLine("📅 *Fecha Operativa:* ${entry.businessDate}")
+        sb.appendLine("📅 *Fecha Operativa:* ${entry.businessDate.substringBefore('T')}")
         sb.appendLine("🔖 *Comprobante:* #MOV-$cleanId")
         sb.appendLine("────────────────────────────")
         sb.appendLine("💰 *MONTO:* $formattedAmount")
         sb.appendLine("📝 *Descripción:* ${entry.description}")
+        entry.fundingSource?.let { sb.appendLine("📦 *Origen de Fondos:* ${it.label}") }
         if (entry.sourceId.isNotBlank()) {
             sb.appendLine("📄 *ID Origen:* ${entry.sourceId}")
         }
@@ -282,7 +284,7 @@ object ReceiptManager {
         sb.appendLine("📊 *Había:* ${FinancialCalculator.formatCurrency(entry.balanceBefore)}")
         sb.appendLine("📈 *Quedó:* ${FinancialCalculator.formatCurrency(entry.balanceAfter)}")
         sb.appendLine("────────────────────────────")
-        sb.appendLine("✅ *Estado:* Verificado en Sistema")
+        sb.appendLine(if (entry.reversed) "*Estado:* Anulado" else "✅ *Estado:* Verificado en Sistema")
         sb.appendLine("_${APP_TAG}_ · Generado el $dateStr")
 
         return sb.toString().trimEnd()

@@ -17,10 +17,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.CheckCircle
@@ -76,7 +78,8 @@ import com.example.btmcontabilidad.ui.viewmodel.CollectorsViewModel
 @Composable
 fun CollectorsScreen(
     viewModel: CollectorsViewModel = viewModel(),
-    onNavigateBack: () -> Unit = {}
+    onNavigateBack: () -> Unit = {},
+    onNavigateToDailyReport: (Long) -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     var showCreateDialog by remember { mutableStateOf(false) }
@@ -206,6 +209,7 @@ fun CollectorsScreen(
                         items(uiState.collectors, key = { it.id }) { collector ->
                             CollectorCard(
                                 collector = collector,
+                                onViewDailyReport = { onNavigateToDailyReport(it.id) },
                                 onEdit = {
                                     viewModel.clearErrorMessage()
                                     collectorToEdit = it
@@ -266,13 +270,16 @@ fun CollectorsScreen(
 @Composable
 private fun CollectorCard(
     collector: CollectorDto,
+    onViewDailyReport: (CollectorDto) -> Unit = {},
     onEdit: (CollectorDto) -> Unit = {},
     onAssignBranches: (CollectorDto) -> Unit = {}
 ) {
     val isActive = collector.status.equals("active", ignoreCase = true)
 
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onViewDailyReport(collector) },
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
@@ -369,6 +376,24 @@ private fun CollectorCard(
             }
 
             Spacer(modifier = Modifier.height(12.dp))
+
+            Button(
+                onClick = { onViewDailyReport(collector) },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(8.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ReceiptLong,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Ver Informe Diario", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),

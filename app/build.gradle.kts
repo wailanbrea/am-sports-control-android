@@ -15,18 +15,19 @@ android {
         applicationId = "com.example.btmcontabilidad"
         minSdk = 24
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     buildTypes {
         debug {
-            buildConfigField("String", "DEFAULT_API_BASE_URL", "\"https://amsport.bsolutions.dev/api/v1/\"")
+            val apiUrl = providers.gradleProperty("btmQaApiUrl").orElse("https://amsport.bsolutions.dev/api/v1/").get()
+            buildConfigField("String", "DEFAULT_API_BASE_URL", "\"$apiUrl\"")
         }
         release {
             buildConfigField("String", "DEFAULT_API_BASE_URL", "\"https://amsport.bsolutions.dev/api/v1/\"")
-            // Temporary QA signing so the release build can be installed for testing.
+            // Las instalaciones distribuidas de 1.0 requieren este mismo certificado.
             signingConfig = signingConfigs.getByName("debug")
             optimization {
                 enable = false
@@ -34,6 +35,7 @@ android {
         }
     }
     compileOptions {
+        isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
     }
@@ -45,6 +47,7 @@ android {
 }
 
 dependencies {
+    coreLibraryDesugaring(libs.desugar.jdk.libs)
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.accompanist.permissions)
     implementation(libs.androidx.activity.compose)

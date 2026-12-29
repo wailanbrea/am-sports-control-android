@@ -44,8 +44,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.btmcontabilidad.data.repository.MoneyDeliveryEntry
 import com.example.btmcontabilidad.domain.calculator.FinancialCalculator
 import com.example.btmcontabilidad.domain.model.Branch
+import com.example.btmcontabilidad.domain.model.DeliveryFundingSource
+import com.example.btmcontabilidad.domain.model.LedgerEntry
+import com.example.btmcontabilidad.domain.model.LedgerSourceType
+import com.example.btmcontabilidad.domain.model.deliveryParts
+import com.example.btmcontabilidad.domain.model.isMoneyDelivery
 import com.example.btmcontabilidad.ui.theme.DeepNavy
 import com.example.btmcontabilidad.ui.theme.PrimaryBlue
 import com.example.btmcontabilidad.ui.theme.StatusReadyContent
@@ -66,8 +72,99 @@ data class ReceiptData(
     val paymentMethod: String? = null,
     val concept: String? = null,
     val reference: String? = null,
+    val fundingSource: String? = null,
+    val businessDate: String? = null,
+    val cancelled: Boolean = false,
     val fullReceiptText: String
 )
+
+fun MoneyDeliveryEntry.receiptFor(branch: Branch, cashBoxName: String? = null): ReceiptData {
+    val origin = when (fundingSource) {
+        DeliveryFundingSource.OTHER_FUNDS -> fundingSource.label
+        DeliveryFundingSource.CASH_BOX -> cashBoxName ?: fundingSource.label
+    }
+    return ReceiptData(
+        title = "COMPROBANTE DE ENTREGA",
+        receiptId = id.toString(),
+        amount = deliveredAmount,
+        branch = branch,
+        previousBalance = branchBalanceBefore,
+        newBalance = branchBalanceAfter,
+        concept = reason,
+        fundingSource = origin,
+        businessDate = businessDate,
+        cancelled = cancelled,
+        fullReceiptText = ReceiptManager.buildMoneyDeliveryReceiptText(
+            deliveryId = id.toString(),
+            branch = branch,
+            amount = deliveredAmount,
+            reason = reason,
+            fundingSource = origin,
+            businessDate = businessDate,
+            cancelled = cancelled,
+            notes = notes,
+            previousBalance = branchBalanceBefore,
+            newBalance = branchBalanceAfter,
+            grossAmount = grossAmount.takeIf { it > BigDecimal.ZERO },
+            commissionRate = commissionRate.takeIf { it > BigDecimal.ZERO },
+            commissionAmount = commissionAmount.takeIf { it > BigDecimal.ZERO }
+        )
+    )
+}
+
+fun LedgerEntry.receiptFor(
+    branch: Branch?,
+    entries: List<LedgerEntry>,
+    deliveries: List<MoneyDeliveryEntry> = emptyList()
+): ReceiptData {
+    val recipient = branch ?: Branch(
+        id = branchId, code = branchCode ?: branchId, name = branchName ?: "Banca $branchId",
+        route = "", operatorName = ""
+    )
+    if (isMoneyDelivery() && reversalOfEntryId == null) {
+        val saved = deliveries.firstOrNull { it.id.toString() == sourceId && it.branchId.toString() == branchId }
+        if (saved != null) return saved.copy(cancelled = saved.cancelled || reversed).receiptFor(recipient)
+
+        // El libro mayor recibe asientos separados y los presenta del más reciente al más antiguo.
+        val deliveryId = sourceId.toLongOrNull()
+        val deliveryBranchId = branchId.toLongOrNull()
+        if (fundingSource != null && deliveryId != null && deliveryBranchId != null) {
+            val parts = deliveryParts(entries)
+            return MoneyDeliveryEntry(
+                id = deliveryId,
+                branchId = deliveryBranchId,
+                fundingSource = fundingSource,
+                cancelled = parts.any { it.reversed },
+                deliveredAmount = parts.sumOf { it.signedAmount }.abs(),
+                businessDate = businessDate.substringBefore('T'),
+                reason = parts.last().description,
+                branchBalanceBefore = parts.first().balanceBefore,
+                branchBalanceAfter = parts.last().balanceAfter
+            ).receiptFor(recipient)
+        }
+    }
+
+    return ReceiptData(
+        title = when (sourceType) {
+            LedgerSourceType.COLLECTION -> "COMPROBANTE DE COBRO"
+            LedgerSourceType.MONEY_DELIVERY -> "COMPROBANTE DE ENTREGA"
+            LedgerSourceType.ADVANCE -> "COMPROBANTE DE ADELANTO"
+            LedgerSourceType.WEEKLY_SETTLEMENT -> "LIQUIDACIÓN SEMANAL"
+            LedgerSourceType.MANUAL_RESULT -> "RESULTADO DE OPERACIONES"
+            else -> "COMPROBANTE DE MOVIMIENTO"
+        },
+        receiptId = id,
+        amount = signedAmount.abs(),
+        branch = recipient,
+        previousBalance = balanceBefore,
+        newBalance = balanceAfter,
+        concept = description,
+        businessDate = businessDate.substringBefore('T').takeIf { isMoneyDelivery() },
+        cancelled = reversed,
+        reference = sourceId,
+        fullReceiptText = ReceiptManager.buildLedgerReceiptText(this, branch)
+    )
+}
 
 @Composable
 fun ReceiptDialog(
@@ -134,13 +231,13 @@ fun ReceiptDialog(
                     modifier = Modifier
                         .size(52.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFFE7F7EE)),
+                        .background(if (receipt.cancelled) MaterialTheme.colorScheme.errorContainer else Color(0xFFE7F7EE)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Default.CheckCircle,
+                        imageVector = if (receipt.cancelled) Icons.Default.Close else Icons.Default.CheckCircle,
                         contentDescription = null,
-                        tint = StatusReadyContent,
+                        tint = if (receipt.cancelled) MaterialTheme.colorScheme.error else StatusReadyContent,
                         modifier = Modifier.size(32.dp)
                     )
                 }
@@ -148,7 +245,7 @@ fun ReceiptDialog(
                 Spacer(modifier = Modifier.height(8.dp))
 
                 Text(
-                    text = receipt.title,
+                    text = if (receipt.cancelled) "COMPROBANTE ANULADO" else receipt.title,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.ExtraBold,
                     color = DeepNavy
@@ -254,6 +351,12 @@ fun ReceiptDialog(
                             )
                         }
 
+                        if (!receipt.businessDate.isNullOrBlank()) {
+                            ReceiptDetailRow(label = "Fecha de entrega", value = receipt.businessDate)
+                        }
+                        if (!receipt.fundingSource.isNullOrBlank()) {
+                            ReceiptDetailRow(label = "Origen del dinero", value = receipt.fundingSource, isHighlight = true)
+                        }
                         if (!receipt.concept.isNullOrBlank()) {
                             ReceiptDetailRow(
                                 label = "Concepto",
@@ -361,6 +464,7 @@ private fun ReceiptDetailRow(
         )
         Text(
             text = value,
+            modifier = Modifier.weight(1f).padding(start = 12.dp),
             style = MaterialTheme.typography.bodySmall,
             fontWeight = if (isHighlight) FontWeight.Bold else FontWeight.Medium,
             color = if (isHighlight) DeepNavy else MaterialTheme.colorScheme.onSurface,

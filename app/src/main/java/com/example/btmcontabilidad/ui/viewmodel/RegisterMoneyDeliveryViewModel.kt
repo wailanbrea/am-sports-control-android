@@ -7,6 +7,7 @@ import com.example.btmcontabilidad.data.repository.RepositoryContainer
 import com.example.btmcontabilidad.domain.model.Branch
 import com.example.btmcontabilidad.domain.model.BranchStatus
 import com.example.btmcontabilidad.domain.model.CashBoxEntity
+import com.example.btmcontabilidad.domain.model.DeliveryFundingSource
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -14,68 +15,74 @@ import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.math.BigDecimal
+import java.math.RoundingMode
 import java.text.SimpleDateFormat
+import java.time.LocalDate
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
+
+private val deliveryAmountPattern = Regex("""\d{1,16}(?:[.,]\d{1,2})?""")
+
+private fun defaultDeliveryReason(branch: Branch?, isAdmin: Boolean): String = when {
+    (branch?.operatingDeficit ?: BigDecimal.ZERO).signum() > 0 -> "Entrega de efectivo por pérdida pendiente"
+    !isAdmin -> "Dinero llevado en la semana (Pago de premios)"
+    else -> "Dinero llevado a la banca"
+}
+
+enum class MoneyDeliveryMode {
+    WEEKLY_DELIVERY,
+    LIQUIDATE_DEFICIT
+}
 
 data class MoneyDeliveryUiState(
+    val isAdmin: Boolean = false,
     val branchId: String = "",
     val selectedBranch: Branch? = null,
     val availableBranches: List<Branch> = emptyList(),
     val isLoadingBranches: Boolean = false,
     val cashBoxes: List<CashBoxEntity> = emptyList(),
     val selectedCashBoxId: Long? = null,
+    val fundingSource: DeliveryFundingSource = DeliveryFundingSource.CASH_BOX,
     val manualResultId: Long? = null,
+    val weeklySettlementId: Long? = null,
+    val deliveryMode: MoneyDeliveryMode = MoneyDeliveryMode.WEEKLY_DELIVERY,
     val suggestedAmount: BigDecimal = BigDecimal.ZERO,
     val amountInput: String = "",
-    val applyCommission: Boolean = false,
-    val customCommissionRateInput: String = "",
-    val reasonInput: String = "Cubrir pérdida operativa / Premios",
+    val reasonInput: String = "Dinero llevado a la banca",
     val businessDate: String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()),
     val notesInput: String = "",
     val isSubmitting: Boolean = false,
     val errorMessage: String? = null,
     val deliverySaved: Boolean = false,
     val savedDelivery: MoneyDeliveryEntry? = null,
-    val previousBalance: BigDecimal = BigDecimal.ZERO,
-    val newBalance: BigDecimal = BigDecimal.ZERO
+    val idempotencyKey: String = UUID.randomUUID().toString()
 ) {
-    val branchCommissionRate: BigDecimal
-        get() = selectedBranch?.commissionRate ?: BigDecimal.ZERO
-
-    val effectiveCommissionRate: BigDecimal
-        get() {
-            val custom = customCommissionRateInput.trim().replace(",", ".").toBigDecimalOrNull()
-            return custom ?: branchCommissionRate
-        }
-
-    val grossAmountValue: BigDecimal?
-        get() = amountInput.trim().replace(",", ".").toBigDecimalOrNull()
-
-    val commissionAmount: BigDecimal
-        get() {
-            if (!applyCommission) return BigDecimal.ZERO
-            val gross = grossAmountValue ?: return BigDecimal.ZERO
-            val rate = effectiveCommissionRate
-            if (rate <= BigDecimal.ZERO) return BigDecimal.ZERO
-            return gross.multiply(rate).divide(BigDecimal("100"), 2, java.math.RoundingMode.HALF_UP)
-        }
-
-    val netDeliveredAmount: BigDecimal
-        get() {
-            val gross = grossAmountValue ?: return BigDecimal.ZERO
-            return if (applyCommission) {
-                gross.subtract(commissionAmount).max(BigDecimal.ZERO)
-            } else {
-                gross
-            }
-        }
-
     val amountValue: BigDecimal?
-        get() = netDeliveredAmount.takeIf { grossAmountValue != null }
+        get() = amountInput.trim().takeIf { it.matches(deliveryAmountPattern) }?.replace(',', '.')?.toBigDecimalOrNull()
+
+    val usesOtherFunds: Boolean
+        get() = fundingSource == DeliveryFundingSource.OTHER_FUNDS
+
+    val canChangeBranch: Boolean
+        get() = !isSubmitting && !deliverySaved && manualResultId == null && weeklySettlementId == null
+
+    val validBusinessDate: Boolean
+        get() = businessDate.length == 10 && runCatching { LocalDate.parse(businessDate) }.isSuccess
 
     val selectedCashBox: CashBoxEntity?
-        get() = cashBoxes.find { it.id == selectedCashBoxId }
+        get() = if (usesOtherFunds) null else cashBoxes.find { it.id == selectedCashBoxId }
+
+    val projectedBalance: BigDecimal
+        get() = (selectedBranch?.currentBalance ?: BigDecimal.ZERO) + (amountValue ?: BigDecimal.ZERO)
+
+    val insufficientCash: Boolean
+        get() = selectedCashBox?.let { (amountValue ?: BigDecimal.ZERO) > it.balance } == true
+
+    val canSubmit: Boolean
+        get() = selectedBranch != null && !isSubmitting && !deliverySaved && !insufficientCash && validBusinessDate &&
+            (amountValue ?: BigDecimal.ZERO) > BigDecimal.ZERO &&
+            (if (usesOtherFunds) isAdmin else !isAdmin || selectedCashBox != null)
 }
 
 class RegisterMoneyDeliveryViewModel(
@@ -84,9 +91,25 @@ class RegisterMoneyDeliveryViewModel(
     private val _uiState = MutableStateFlow(MoneyDeliveryUiState())
     val uiState: StateFlow<MoneyDeliveryUiState> = _uiState.asStateFlow()
 
-    fun initialize(branchId: String, suggestedAmount: BigDecimal, manualResultId: Long? = null) {
+    private fun formatAmountForInput(amount: BigDecimal): String {
+        if (amount <= BigDecimal.ZERO) return ""
+        val rounded = amount.setScale(2, RoundingMode.HALF_UP)
+        return if (rounded.remainder(BigDecimal.ONE).compareTo(BigDecimal.ZERO) == 0) {
+            rounded.setScale(0).toPlainString()
+        } else {
+            rounded.stripTrailingZeros().toPlainString()
+        }
+    }
+
+    fun initialize(
+        branchId: String,
+        suggestedAmount: BigDecimal,
+        manualResultId: Long? = null,
+        weeklySettlementId: Long? = null
+    ) {
+        if (_uiState.value.isSubmitting || _uiState.value.deliverySaved) return
+        _uiState.value = MoneyDeliveryUiState(isLoadingBranches = true)
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoadingBranches = true, errorMessage = null) }
             try {
                 val branches = try {
                     repositoryContainer.branchRepository.fetchBranches()
@@ -95,45 +118,38 @@ class RegisterMoneyDeliveryViewModel(
                 }
                 val activeBranches = branches.filter { it.status == BranchStatus.ACTIVE }
 
-                val boxes = repositoryContainer.cashBoxRepository.getCashBoxes()
+                val isAdmin = repositoryContainer.isAdmin
+                val boxes = if (isAdmin) repositoryContainer.cashBoxRepository.getCashBoxes() else emptyList()
                 val defaultBox = boxes.firstOrNull { it.isDefault } ?: boxes.firstOrNull()
 
                 val defaultBranch = if (branchId.isNotBlank()) {
-                    activeBranches.find { it.id == branchId || it.code.equals(branchId, ignoreCase = true) } ?: activeBranches.firstOrNull()
+                    activeBranches.find { it.id == branchId } ?: activeBranches.find { it.code.equals(branchId, ignoreCase = true) }
                 } else {
                     activeBranches.firstOrNull()
                 }
 
-                val currentBalance = defaultBranch?.currentBalance ?: BigDecimal.ZERO
-                val effectiveSuggested = if (suggestedAmount > BigDecimal.ZERO) {
-                    suggestedAmount
-                } else if (currentBalance < BigDecimal.ZERO) {
-                    currentBalance.abs()
-                } else {
-                    BigDecimal.ZERO
+                val effectiveSuggested = when {
+                    suggestedAmount > BigDecimal.ZERO -> suggestedAmount
+                    defaultBranch != null && defaultBranch.operatingDeficit > BigDecimal.ZERO -> defaultBranch.operatingDeficit
+                    else -> BigDecimal.ZERO
                 }
 
-                val defaultReason = if (currentBalance < BigDecimal.ZERO || effectiveSuggested > BigDecimal.ZERO) {
-                    "Cubrir premios / déficit de la banca"
-                } else {
-                    "Fondo para pago de premios"
-                }
-
-                val hasCommission = defaultBranch?.let { it.commissionRate > BigDecimal.ZERO } ?: false
                 _uiState.update { state ->
                     state.copy(
+                        isAdmin = isAdmin,
                         branchId = defaultBranch?.id.orEmpty(),
                         selectedBranch = defaultBranch,
                         availableBranches = activeBranches,
                         isLoadingBranches = false,
+                        errorMessage = if (defaultBranch == null) "Seleccione una banca activa." else null,
                         cashBoxes = boxes,
                         selectedCashBoxId = defaultBox?.id,
                         manualResultId = manualResultId,
+                        weeklySettlementId = weeklySettlementId,
+                        deliveryMode = MoneyDeliveryMode.WEEKLY_DELIVERY,
                         suggestedAmount = effectiveSuggested,
-                        amountInput = if (effectiveSuggested > BigDecimal.ZERO) effectiveSuggested.toPlainString() else state.amountInput,
-                        applyCommission = false,
-                        customCommissionRateInput = if (hasCommission) defaultBranch?.commissionRate?.stripTrailingZeros()?.toPlainString().orEmpty() else "",
-                        reasonInput = defaultReason
+                        amountInput = if (effectiveSuggested > BigDecimal.ZERO) formatAmountForInput(effectiveSuggested) else "",
+                        reasonInput = defaultDeliveryReason(defaultBranch, isAdmin)
                     )
                 }
             } catch (e: Exception) {
@@ -148,35 +164,42 @@ class RegisterMoneyDeliveryViewModel(
     }
 
     fun selectBranch(branchId: String) {
-        val branch = _uiState.value.availableBranches.find { it.id == branchId } ?: return
-        val currentBalance = branch.currentBalance
-        val effectiveSuggested = if (currentBalance < BigDecimal.ZERO) currentBalance.abs() else BigDecimal.ZERO
-        val reason = if (currentBalance < BigDecimal.ZERO) "Cubrir premios / déficit de la banca" else "Fondo para pago de premios"
-        val hasCommission = branch.commissionRate > BigDecimal.ZERO
-
+        val state = _uiState.value
+        if (!state.canChangeBranch) return
+        val branch = state.availableBranches.find { it.id == branchId } ?: return
+        if (branch.id == state.branchId) return
         _uiState.update {
             it.copy(
                 branchId = branch.id,
                 selectedBranch = branch,
-                suggestedAmount = effectiveSuggested,
-                amountInput = if (effectiveSuggested > BigDecimal.ZERO) effectiveSuggested.toPlainString() else "",
-                applyCommission = false,
-                customCommissionRateInput = if (hasCommission) branch.commissionRate.stripTrailingZeros().toPlainString() else "",
-                reasonInput = reason
+                suggestedAmount = branch.operatingDeficit,
+                amountInput = if (it.amountInput == formatAmountForInput(it.suggestedAmount)) {
+                    formatAmountForInput(branch.operatingDeficit)
+                } else it.amountInput,
+                reasonInput = if (it.reasonInput == defaultDeliveryReason(it.selectedBranch, it.isAdmin)) {
+                    defaultDeliveryReason(branch, it.isAdmin)
+                } else it.reasonInput,
+                errorMessage = null
             )
         }
     }
 
-    fun toggleApplyCommission(applied: Boolean) {
-        _uiState.update { it.copy(applyCommission = applied) }
-    }
-
-    fun updateCustomCommissionRate(rate: String) {
-        _uiState.update { it.copy(customCommissionRateInput = rate) }
+    fun setDeliveryMode(mode: MoneyDeliveryMode) {
+        _uiState.update { it.copy(deliveryMode = mode) }
     }
 
     fun selectCashBox(boxId: Long) {
-        _uiState.update { it.copy(selectedCashBoxId = boxId) }
+        _uiState.update { state ->
+            if (state.isSubmitting || state.deliverySaved || !state.isAdmin || state.usesOtherFunds || state.cashBoxes.none { it.id == boxId }) state
+            else state.copy(selectedCashBoxId = boxId, errorMessage = null)
+        }
+    }
+
+    fun selectFundingSource(source: DeliveryFundingSource) {
+        _uiState.update { state ->
+            if (!state.isAdmin || state.isSubmitting || state.deliverySaved) state
+            else state.copy(fundingSource = source, errorMessage = null)
+        }
     }
 
     fun updateAmount(input: String) {
@@ -201,55 +224,32 @@ class RegisterMoneyDeliveryViewModel(
 
     fun submit() {
         val state = _uiState.value
-        val grossAmount = state.grossAmountValue ?: run {
-            _uiState.update { it.copy(errorMessage = "Ingrese un monto válido") }
-            return
-        }
-
-        if (grossAmount <= BigDecimal.ZERO) {
-            _uiState.update { it.copy(errorMessage = "El monto debe ser mayor que cero") }
-            return
-        }
-
-        val netAmount = state.netDeliveredAmount
-        val commissionAmount = state.commissionAmount
-        val commissionRate = if (state.applyCommission) state.effectiveCommissionRate else BigDecimal.ZERO
-
-        val finalNotes = buildString {
-            if (!state.notesInput.isNullOrBlank()) {
-                append(state.notesInput)
-            }
-            if (state.applyCommission && commissionAmount > BigDecimal.ZERO) {
-                if (isNotBlank()) append(" | ")
-                append("Ganancia: $grossAmount - Comisión (${commissionRate.stripTrailingZeros().toPlainString()}%): -$commissionAmount - Neto entregado: $netAmount")
-            }
-        }.ifBlank { null }
+        if (!state.canSubmit) return
+        val amount = state.amountValue ?: return
+        val finalReason = state.reasonInput.trim().ifBlank { "Dinero llevado a la banca" }
+        if (!_uiState.compareAndSet(state, state.copy(isSubmitting = true, errorMessage = null))) return
 
         viewModelScope.launch {
-            _uiState.update { it.copy(isSubmitting = true, errorMessage = null) }
             runCatching {
                 repositoryContainer.moneyDeliveryRepository.addDelivery(
                     branchId = state.branchId,
-                    amount = netAmount,
-                    grossAmount = grossAmount,
-                    commissionRate = commissionRate,
-                    commissionAmount = commissionAmount,
+                    amount = amount,
                     suggestedAmount = state.suggestedAmount,
                     manualResultId = state.manualResultId,
+                    weeklySettlementId = state.weeklySettlementId,
                     businessDate = state.businessDate,
-                    reason = state.reasonInput,
-                    notes = finalNotes,
-                    cashBoxId = state.selectedCashBoxId
+                    reason = finalReason,
+                    notes = state.notesInput.trim().ifBlank { null },
+                    cashBoxId = state.selectedCashBox?.id,
+                    fundingSource = state.fundingSource,
+                    idempotencyKey = state.idempotencyKey
                 )
             }.onSuccess { entry ->
-                val prevBal = state.selectedBranch?.currentBalance ?: BigDecimal.ZERO
-                val newBal = prevBal.add(grossAmount)
+                repositoryContainer.clearCaches()
                 _uiState.update {
                     it.copy(
                         isSubmitting = false,
                         savedDelivery = entry,
-                        previousBalance = prevBal,
-                        newBalance = newBal,
                         deliverySaved = true
                     )
                 }

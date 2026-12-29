@@ -1,18 +1,22 @@
 package com.example.btmcontabilidad.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -20,21 +24,24 @@ import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.AttachMoney
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -46,19 +53,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.btmcontabilidad.domain.calculator.FinancialCalculator
-import com.example.btmcontabilidad.ui.components.ReceiptData
+import com.example.btmcontabilidad.domain.model.DeliveryFundingSource
 import com.example.btmcontabilidad.ui.components.ReceiptDialog
+import com.example.btmcontabilidad.ui.components.receiptFor
 import com.example.btmcontabilidad.ui.theme.PrimaryBlue
-import com.example.btmcontabilidad.ui.theme.StatusAlertBg
 import com.example.btmcontabilidad.ui.theme.StatusAlertContent
+import com.example.btmcontabilidad.ui.viewmodel.MoneyDeliveryUiState
 import com.example.btmcontabilidad.ui.viewmodel.RegisterMoneyDeliveryViewModel
-import com.example.btmcontabilidad.util.ReceiptManager
 import java.math.BigDecimal
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -67,15 +76,20 @@ fun RegisterMoneyDeliveryScreen(
     branchId: String,
     suggestedAmount: BigDecimal = BigDecimal.ZERO,
     manualResultId: Long? = null,
+    weeklySettlementId: Long? = null,
     viewModel: RegisterMoneyDeliveryViewModel = viewModel(),
     onNavigateBack: () -> Unit = {},
-    onSaved: () -> Unit = {}
+    onSwitchToCollection: (String) -> Unit = {},
+    onSaved: (String) -> Unit = {}
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    val focusManager = LocalFocusManager.current
 
-    LaunchedEffect(branchId, suggestedAmount, manualResultId) {
-        viewModel.initialize(branchId, suggestedAmount, manualResultId)
+    BackHandler(enabled = state.isSubmitting) { focusManager.clearFocus() }
+
+    LaunchedEffect(branchId, suggestedAmount, manualResultId, weeklySettlementId) {
+        viewModel.initialize(branchId, suggestedAmount, manualResultId, weeklySettlementId)
     }
 
     LaunchedEffect(state.errorMessage) {
@@ -88,52 +102,28 @@ fun RegisterMoneyDeliveryScreen(
     if (state.deliverySaved && state.savedDelivery != null && state.selectedBranch != null) {
         val branch = state.selectedBranch!!
         val saved = state.savedDelivery!!
-        val cashBoxName = state.selectedCashBox?.name ?: "Caja Chica"
-        val receiptText = ReceiptManager.buildMoneyDeliveryReceiptText(
-            deliveryId = saved.id.toString(),
-            branch = branch,
-            amount = saved.deliveredAmount,
-            reason = saved.reason,
-            cashBoxName = cashBoxName,
-            notes = saved.notes,
-            previousBalance = state.previousBalance,
-            newBalance = state.newBalance,
-            grossAmount = saved.grossAmount.takeIf { it > BigDecimal.ZERO },
-            commissionRate = saved.commissionRate.takeIf { it > BigDecimal.ZERO },
-            commissionAmount = saved.commissionAmount.takeIf { it > BigDecimal.ZERO }
-        )
-        val receiptData = ReceiptData(
-            title = "COMPROBANTE DE ENTREGA",
-            receiptId = saved.id.toString(),
-            amount = saved.deliveredAmount,
-            branch = branch,
-            recipientPhone = branch.ownerPhone ?: branch.phone,
-            previousBalance = state.previousBalance,
-            newBalance = state.newBalance,
-            concept = saved.reason,
-            reference = cashBoxName,
-            fullReceiptText = receiptText
-        )
+        val cashBoxName = if (state.isAdmin) state.selectedCashBox?.name else "Efectivo en ruta"
 
         ReceiptDialog(
-            receipt = receiptData,
+            receipt = saved.receiptFor(branch, cashBoxName),
             onDismiss = {
+                val targetBranchId = state.branchId
                 viewModel.clearSavedDelivery()
-                onSaved()
+                onSaved(targetBranchId)
             }
         )
     }
 
     var expandedDropdown by remember { mutableStateOf(false) }
-    var cashBoxDropdownExpanded by remember { mutableStateOf(false) }
+    val canChangeBranch = state.canChangeBranch
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
-                title = { Text("Llevar Dinero a Banca", fontWeight = FontWeight.Bold) },
+                title = { Text("Cobrar / Llevar Dinero", fontWeight = FontWeight.Bold) },
                 navigationIcon = {
-                    IconButton(onClick = onNavigateBack) {
+                    IconButton(onClick = onNavigateBack, enabled = !state.isSubmitting) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Atrás")
                     }
                 }
@@ -154,24 +144,67 @@ fun RegisterMoneyDeliveryScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding)
+                    .imePadding()
                     .padding(horizontal = 16.dp),
+                contentPadding = PaddingValues(top = 8.dp, bottom = 80.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                // Selector superior: [ Cobrar Dinero ] | [ Llevar Dinero ]
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = { onSwitchToCollection(state.branchId) },
+                            enabled = !state.isSubmitting,
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        ) {
+                            Text(
+                                text = "Cobrar Dinero",
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        Button(
+                            onClick = {},
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = PrimaryBlue,
+                                contentColor = Color.White
+                            )
+                        ) {
+                            Text(
+                                text = "Llevar Dinero",
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+
                 // Branch Selector Dropdown
                 item {
                     ExposedDropdownMenuBox(
                         expanded = expandedDropdown,
-                        onExpandedChange = { expandedDropdown = !expandedDropdown }
+                        onExpandedChange = { expandedDropdown = canChangeBranch && it }
                     ) {
                         OutlinedTextField(
                             value = state.selectedBranch?.let { "${it.code} — ${it.name}${if (!it.operatorName.isNullOrBlank()) " (${it.operatorName})" else ""}" } ?: "Seleccionar Banca",
                             onValueChange = {},
                             readOnly = true,
-                            label = { Text("Banca Receptora del Dinero") },
-                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expandedDropdown) },
+                            label = { Text("Banca receptora") },
+                            trailingIcon = { if (canChangeBranch) ExposedDropdownMenuDefaults.TrailingIcon(expanded = expandedDropdown) },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .menuAnchor(MenuAnchorType.PrimaryNotEditable),
+                                .menuAnchor(MenuAnchorType.PrimaryNotEditable, enabled = canChangeBranch),
                             shape = RoundedCornerShape(12.dp)
                         )
 
@@ -192,269 +225,54 @@ fun RegisterMoneyDeliveryScreen(
                     }
                 }
 
-                // Balance information banner
-                item {
-                    val branchBalance = state.selectedBranch?.currentBalance ?: BigDecimal.ZERO
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = CardDefaults.cardColors(
-                            containerColor = if (branchBalance < BigDecimal.ZERO) StatusAlertBg else MaterialTheme.colorScheme.surfaceVariant
-                        )
-                    ) {
-                        Column(modifier = Modifier.padding(16.dp)) {
-                            Text(
-                                text = if (branchBalance < BigDecimal.ZERO) "DÉFICIT PENDIENTE POR PREMIOS" else "SALDO ACTUAL DE LA BANCA",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = if (branchBalance < BigDecimal.ZERO) StatusAlertContent else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = FinancialCalculator.formatCurrency(branchBalance),
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = if (branchBalance < BigDecimal.ZERO) StatusAlertContent else MaterialTheme.colorScheme.onSurface
-                            )
-                            if (branchBalance < BigDecimal.ZERO) {
-                                Text(
-                                    text = "Esta banca necesita ${FinancialCalculator.formatCurrency(branchBalance.abs())} para pagar premios a clientes.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = StatusAlertContent.copy(alpha = 0.9f),
-                                    modifier = Modifier.padding(top = 4.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Selector de Caja Chica de origen
-                if (state.cashBoxes.isNotEmpty()) {
+                if (state.isAdmin) {
                     item {
-                        ExposedDropdownMenuBox(
-                            expanded = cashBoxDropdownExpanded,
-                            onExpandedChange = { cashBoxDropdownExpanded = !cashBoxDropdownExpanded }
-                        ) {
-                            OutlinedTextField(
-                                value = state.selectedCashBox?.let { "${it.name} (${FinancialCalculator.formatCurrency(it.balance)})" }
-                                    ?: "Seleccionar Caja Chica",
-                                onValueChange = {},
-                                readOnly = true,
-                                label = { Text("Caja Chica de Origen (Fondo)") },
-                                leadingIcon = {
-                                    Icon(Icons.Default.AccountBalanceWallet, contentDescription = null)
-                                },
-                                trailingIcon = {
-                                    ExposedDropdownMenuDefaults.TrailingIcon(expanded = cashBoxDropdownExpanded)
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .menuAnchor(MenuAnchorType.PrimaryNotEditable),
-                                shape = RoundedCornerShape(12.dp)
-                            )
-
-                            ExposedDropdownMenu(
-                                expanded = cashBoxDropdownExpanded,
-                                onDismissRequest = { cashBoxDropdownExpanded = false }
-                            ) {
-                                state.cashBoxes.forEach { box ->
-                                    DropdownMenuItem(
-                                        text = {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Text(if (box.isDefault) "${box.name} ★" else box.name)
-                                                Spacer(modifier = Modifier.width(8.dp))
-                                                Text(
-                                                    FinancialCalculator.formatCurrency(box.balance),
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = PrimaryBlue
-                                                )
-                                            }
-                                        },
-                                        onClick = {
-                                            viewModel.selectCashBox(box.id)
-                                            cashBoxDropdownExpanded = false
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Banner de Origen de Fondos (Caja Chica)
-                item {
-                    val boxName = state.selectedCashBox?.name ?: "la Caja Chica"
-                    androidx.compose.material3.Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(14.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(text = "🏦", style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                text = "Este monto saldrá automáticamente de $boxName y compensará la cuenta de la banca como desembolso para premios.",
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer
-                            )
-                        }
-                    }
-                }
-
-                item {
-                    val branchRate = state.selectedBranch?.commissionRate ?: BigDecimal.ZERO
-                    val hasConfiguredRate = branchRate > BigDecimal.ZERO
-                    val questionTitle = if (hasConfiguredRate) {
-                        "¿Dará el Porciento (${branchRate.stripTrailingZeros().toPlainString()}%)?"
-                    } else {
-                        "¿Dará el Porciento de Comisión?"
-                    }
-
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = CardDefaults.cardColors(
-                            containerColor = if (state.applyCommission) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-                        ),
-                        border = androidx.compose.foundation.BorderStroke(
-                            1.dp,
-                            if (state.applyCommission) PrimaryBlue else MaterialTheme.colorScheme.outlineVariant
+                        DeliveryFundingSelector(
+                            state = state,
+                            onSelect = viewModel::selectFundingSource,
+                            onSelectCashBox = viewModel::selectCashBox
                         )
-                    ) {
-                        Column(modifier = Modifier.padding(16.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                    Text(
-                                        text = questionTitle,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (state.applyCommission) PrimaryBlue else MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = if (hasConfiguredRate) {
-                                            "Descontar el ${branchRate.stripTrailingZeros().toPlainString()}% de comisión de ganancias (no aplica a salidas de caja chica por pérdidas o premios)"
-                                        } else {
-                                            "Aplicar comisión (solo si la banca generó ganancias; no aplica a caja chica)"
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                androidx.compose.material3.Switch(
-                                    checked = state.applyCommission,
-                                    onCheckedChange = viewModel::toggleApplyCommission
-                                )
-                            }
-
-                            if (state.applyCommission) {
-                                Spacer(modifier = Modifier.height(10.dp))
-                                OutlinedTextField(
-                                    value = state.customCommissionRateInput,
-                                    onValueChange = viewModel::updateCustomCommissionRate,
-                                    label = { Text("Porcentaje a aplicar (%)") },
-                                    placeholder = { Text("10") },
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                    modifier = Modifier.fillMaxWidth(),
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(10.dp)
-                                )
-
-                                if (state.grossAmountValue != null && (state.grossAmountValue ?: BigDecimal.ZERO) > BigDecimal.ZERO) {
-                                    Spacer(modifier = Modifier.height(10.dp))
-                                    androidx.compose.material3.Surface(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = MaterialTheme.colorScheme.surface
-                                    ) {
-                                        Column(
-                                            modifier = Modifier.padding(12.dp),
-                                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween
-                                            ) {
-                                                Text("Ganancia Bruta a Liquidar:", style = MaterialTheme.typography.bodySmall)
-                                                Text(
-                                                    FinancialCalculator.formatCurrency(state.grossAmountValue ?: BigDecimal.ZERO),
-                                                    fontWeight = FontWeight.SemiBold
-                                                )
-                                            }
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween
-                                            ) {
-                                                Text(
-                                                    "Descuento Comisión (${state.effectiveCommissionRate.stripTrailingZeros().toPlainString()}%):",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.error
-                                                )
-                                                Text(
-                                                    "- " + FinancialCalculator.formatCurrency(state.commissionAmount),
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = MaterialTheme.colorScheme.error
-                                                )
-                                            }
-                                            androidx.compose.material3.HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween
-                                            ) {
-                                                Text("Efectivo Físico a Entregar:", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
-                                                Text(
-                                                    FinancialCalculator.formatCurrency(state.netDeliveredAmount),
-                                                    style = MaterialTheme.typography.titleMedium,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = PrimaryBlue
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
                     }
                 }
 
                 item {
-                    Text(
-                        text = "Registre el dinero entregado a la banca. Si aplica comisión, se descontará del efectivo físico a llevar y se compensará el saldo total de la banca.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                item {
+                    val amountError = when {
+                        state.insufficientCash -> "Saldo insuficiente en la caja seleccionada."
+                        state.amountInput.isNotBlank() && state.amountValue == null -> "Escriba el monto sin separador de miles y con hasta dos decimales."
+                        state.amountValue?.signum() == 0 -> "El monto debe ser mayor que cero."
+                        else -> null
+                    }
                     OutlinedTextField(
                         value = state.amountInput,
                         onValueChange = viewModel::updateAmount,
-                        label = { Text(if (state.applyCommission) "Ganancia Bruta a Liquidar ($)" else "Monto a Entregar ($)") },
+                        label = { Text("Monto a entregar (${FinancialCalculator.currencySymbol()})") },
+                        enabled = !state.isSubmitting,
+                        isError = amountError != null,
+                        supportingText = amountError?.let { message -> { Text(message) } },
                         placeholder = { Text("0.00") },
                         modifier = Modifier.fillMaxWidth(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Decimal,
+                            imeAction = ImeAction.Next
+                        ),
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
                         leadingIcon = { Icon(Icons.Default.AttachMoney, contentDescription = null) }
                     )
                 }
 
+                if (state.selectedBranch != null) {
+                    item { DeliveryBalanceSummary(state) }
+                }
+
                 item {
                     OutlinedTextField(
                         value = state.reasonInput,
+                        enabled = !state.isSubmitting,
                         onValueChange = viewModel::updateReason,
                         label = { Text("Motivo de entrega") },
                         modifier = Modifier.fillMaxWidth(),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                         shape = RoundedCornerShape(12.dp)
                     )
                 }
@@ -462,9 +280,19 @@ fun RegisterMoneyDeliveryScreen(
                 item {
                     OutlinedTextField(
                         value = state.businessDate,
+                        enabled = !state.isSubmitting,
                         onValueChange = viewModel::updateDate,
-                        label = { Text("Fecha de entrega (AAAA-MM-DD)") },
+                        label = { Text("Fecha (AAAA-MM-DD)") },
+                        singleLine = true,
+                        isError = !state.validBusinessDate,
+                        supportingText = if (!state.validBusinessDate) {
+                            { Text("Escriba una fecha válida en formato AAAA-MM-DD.") }
+                        } else null,
                         modifier = Modifier.fillMaxWidth(),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Text,
+                            imeAction = ImeAction.Next
+                        ),
                         shape = RoundedCornerShape(12.dp)
                     )
                 }
@@ -472,10 +300,13 @@ fun RegisterMoneyDeliveryScreen(
                 item {
                     OutlinedTextField(
                         value = state.notesInput,
+                        enabled = !state.isSubmitting,
                         onValueChange = viewModel::updateNotes,
-                        label = { Text("Nota u observación (opcional)") },
+                        label = { Text("Observaciones (opcional)") },
                         modifier = Modifier.fillMaxWidth(),
                         maxLines = 3,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                         shape = RoundedCornerShape(12.dp)
                     )
                 }
@@ -483,13 +314,18 @@ fun RegisterMoneyDeliveryScreen(
                 item {
                     Spacer(modifier = Modifier.height(10.dp))
                     Button(
-                        onClick = viewModel::submit,
+                        onClick = {
+                            focusManager.clearFocus()
+                            viewModel.submit()
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(52.dp),
+                            .heightIn(min = 52.dp),
                         shape = RoundedCornerShape(12.dp),
-                        enabled = !state.isSubmitting && state.grossAmountValue != null && (state.grossAmountValue ?: BigDecimal.ZERO) > BigDecimal.ZERO,
-                        colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue)
+                        enabled = state.canSubmit,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = PrimaryBlue
+                        )
                     ) {
                         if (state.isSubmitting) {
                             CircularProgressIndicator(
@@ -498,16 +334,126 @@ fun RegisterMoneyDeliveryScreen(
                                 strokeWidth = 2.dp
                             )
                         } else {
-                            val label = if (state.applyCommission && state.commissionAmount > BigDecimal.ZERO) {
-                                "Entregar ${FinancialCalculator.formatCurrency(state.netDeliveredAmount)} en Efectivo"
-                            } else {
-                                "Confirmar Salida y Entrega"
-                            }
-                            Text(label, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = when {
+                                    !state.isAdmin -> "Confirmar entrega en ruta"
+                                    state.usesOtherFunds -> "Confirmar con Otros Fondos"
+                                    else -> "Confirmar desde Caja Chica"
+                                },
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                     }
                 }
+            }
         }
     }
 }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun DeliveryFundingSelector(
+    state: MoneyDeliveryUiState,
+    onSelect: (DeliveryFundingSource) -> Unit,
+    onSelectCashBox: (Long) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("Origen del dinero", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+            DeliveryFundingSource.entries.forEachIndexed { index, source ->
+                SegmentedButton(
+                    selected = source == state.fundingSource,
+                    onClick = { onSelect(source) },
+                    enabled = !state.isSubmitting,
+                    shape = SegmentedButtonDefaults.itemShape(index, DeliveryFundingSource.entries.size),
+                    colors = SegmentedButtonDefaults.colors(
+                        activeContainerColor = PrimaryBlue,
+                        activeContentColor = Color.White
+                    ),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text(source.label)
+                }
+            }
+        }
+        val selected = state.selectedCashBox
+        when {
+            state.usesOtherFunds -> Text(
+                "El saldo de la banca aumenta sin descontar de Caja Chica.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            selected == null -> Text(
+                "No hay una caja disponible. Vuelva a abrir la pantalla para cargar las cajas.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = StatusAlertContent
+            )
+            state.cashBoxes.size == 1 -> Text(
+                "${selected.name} · Disponible: ${FinancialCalculator.formatCurrency(selected.balance)}",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            else -> {
+                var expanded by remember { mutableStateOf(false) }
+                ExposedDropdownMenuBox(
+                    expanded = expanded,
+                    onExpandedChange = { expanded = it && !state.isSubmitting }
+                ) {
+                    OutlinedTextField(
+                        value = "${selected.name} · ${FinancialCalculator.formatCurrency(selected.balance)}",
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("Caja de origen") },
+                        leadingIcon = { Icon(Icons.Default.AccountBalanceWallet, contentDescription = null) },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded) },
+                        modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable, enabled = !state.isSubmitting),
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                    ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                        state.cashBoxes.forEach { box ->
+                            DropdownMenuItem(
+                                text = { Text("${box.name} · ${FinancialCalculator.formatCurrency(box.balance)}") },
+                                onClick = {
+                                    onSelectCashBox(box.id)
+                                    expanded = false
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun DeliveryBalanceSummary(state: MoneyDeliveryUiState) {
+    val branch = state.selectedBranch ?: return
+    val amount = state.amountValue ?: BigDecimal.ZERO
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Saldo actual de la banca: ${FinancialCalculator.formatCurrency(branch.currentBalance)}")
+            if (branch.operatingDeficit > BigDecimal.ZERO) {
+                Text("Déficit pendiente: ${FinancialCalculator.formatCurrency(branch.operatingDeficit)}", color = StatusAlertContent)
+            }
+            if (amount > BigDecimal.ZERO) {
+                Text(
+                    "Entrega: + ${FinancialCalculator.formatCurrency(amount)}",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                Text("Saldo después de la entrega", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    FinancialCalculator.formatCurrency(state.projectedBalance),
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = if (state.projectedBalance.signum() < 0) StatusAlertContent else PrimaryBlue
+                )
+            }
+        }
+    }
 }

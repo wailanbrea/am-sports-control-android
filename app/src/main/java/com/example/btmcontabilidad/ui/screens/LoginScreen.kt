@@ -53,7 +53,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.btmcontabilidad.R
-import com.example.btmcontabilidad.data.repository.BackendApiProvider
+import com.example.btmcontabilidad.data.repository.RepositoryContainer
 import com.example.btmcontabilidad.ui.theme.DeepNavy
 import com.example.btmcontabilidad.ui.theme.PrimaryBlue
 import kotlinx.coroutines.launch
@@ -62,7 +62,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun LoginScreen(onLoginSuccess: () -> Unit) {
     val context = LocalContext.current.applicationContext
-    val provider = remember(context) { BackendApiProvider(context) }
+    val provider = remember(context) { RepositoryContainer.get(context).provider }
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
     val scrollState = rememberScrollState()

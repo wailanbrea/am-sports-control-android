@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -26,12 +27,15 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.LocalAtm
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.TrendingDown
+import androidx.compose.material.icons.filled.TrendingUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -76,6 +80,7 @@ import com.example.btmcontabilidad.domain.calculator.FinancialCalculator
 import com.example.btmcontabilidad.domain.model.Branch
 import com.example.btmcontabilidad.domain.model.Collection
 import com.example.btmcontabilidad.domain.model.LedgerEntry
+import com.example.btmcontabilidad.domain.model.LedgerSourceType
 import com.example.btmcontabilidad.domain.model.WeeklySettlement
 import com.example.btmcontabilidad.domain.model.isCollection
 import com.example.btmcontabilidad.domain.model.isMoneyDelivery
@@ -85,6 +90,7 @@ import com.example.btmcontabilidad.ui.components.ReceiptData
 import com.example.btmcontabilidad.ui.components.ReceiptDialog
 import com.example.btmcontabilidad.ui.components.WhatsAppDarkGreen
 import com.example.btmcontabilidad.ui.components.WhatsAppGreen
+import com.example.btmcontabilidad.ui.components.receiptFor
 import com.example.btmcontabilidad.ui.theme.BTMContabilidadTheme
 import com.example.btmcontabilidad.ui.theme.DeepNavy
 import com.example.btmcontabilidad.ui.theme.PrimaryBlue
@@ -98,6 +104,7 @@ import com.example.btmcontabilidad.ui.theme.StatusReadyBg
 import com.example.btmcontabilidad.ui.theme.StatusReadyContent
 import com.example.btmcontabilidad.ui.viewmodel.BranchDetailViewModel
 import com.example.btmcontabilidad.ui.viewmodel.BranchHistoryTab
+import com.example.btmcontabilidad.ui.viewmodel.findReversibleLedgerEntry
 import com.example.btmcontabilidad.util.ReceiptManager
 import java.math.BigDecimal
 
@@ -116,7 +123,9 @@ fun BranchDetailScreen(
     onTransferToBranch: (String) -> Unit = {},
     onRegisterManualResult: (String, String) -> Unit = { _, _ -> },
     onRegisterMoneyDelivery: (String, String) -> Unit = { _, _ -> },
-    onRegisterCommission: (String) -> Unit = {}
+    onRegisterCommission: (String) -> Unit = {},
+    onRegisterProfit: (String, String) -> Unit = onRegisterManualResult,
+    onRegisterLoss: (String, String) -> Unit = onRegisterManualResult
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -150,7 +159,7 @@ fun BranchDetailScreen(
             AbsorbLossDialog(
                 branchName = b.name,
                 branchCode = b.code,
-                currentDeficit = b.currentBalance,
+                currentDeficit = b.operatingDeficit.negate(),
                 cashBoxes = uiState.cashBoxes,
                 isLoading = uiState.isLoading,
                 onDismiss = { showAbsorbLossDialog = false },
@@ -194,6 +203,7 @@ fun BranchDetailScreen(
     selectedEntryToReverse?.let { entry ->
         ReversalDialog(
             entry = entry,
+            entries = uiState.statementEntries,
             onDismiss = { selectedEntryToReverse = null },
             onConfirm = { reason ->
                 val id = entry.id
@@ -313,9 +323,11 @@ fun BranchDetailScreen(
                         onRegisterWeeklySettlement = { onRegisterWeeklySettlement(branch.id, branch.currentBalance.toPlainString()) },
                         onTransferToBranch = { onTransferToBranch(branch.id) },
                         onRegisterManualResult = { onRegisterManualResult(branch.id, branch.currentBalance.toPlainString()) },
-                        onRegisterMoneyDelivery = { onRegisterMoneyDelivery(branch.id, branch.currentBalance.abs().toPlainString()) },
+                        onRegisterMoneyDelivery = { onRegisterMoneyDelivery(branch.id, branch.operatingDeficit.toPlainString()) },
                         onRegisterCommission = { onRegisterCommission(branch.id) },
-                        onAbsorbLoss = { showAbsorbLossDialog = true }
+                        onAbsorbLoss = { showAbsorbLossDialog = true },
+                        onRegisterProfit = { onRegisterProfit(branch.id, branch.currentBalance.toPlainString()) },
+                        onRegisterLoss = { onRegisterLoss(branch.id, branch.currentBalance.toPlainString()) }
                     )
                 }
 
@@ -337,7 +349,7 @@ fun BranchDetailScreen(
                                 modifier = Modifier.size(24.dp)
                             )
                             Text(
-                                text = "Historial de la Banca",
+                                text = if (uiState.isAdmin) "Historial de la Banca" else "Estado de Cuenta",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
@@ -391,7 +403,7 @@ fun BranchDetailScreen(
                                     onClick = { viewModel.setHistoryTab(BranchHistoryTab.DELIVERIES) },
                                     label = { Text("Entregas (${uiState.moneyDeliveries.size})") },
                                     colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = StatusAlertContent,
+                                        selectedContainerColor = PrimaryBlue,
                                         selectedLabelColor = Color.White
                                     )
                                 )
@@ -453,30 +465,18 @@ fun BranchDetailScreen(
                             }
                         } else {
                             items(items = visibleEntries, key = { it.id }) { entry ->
-                                val matchingCollection = if (entry.isCollection()) uiState.recentCollections.firstOrNull { it.id == entry.sourceId || it.id == entry.id } else null
+                                val matchingCollection = if (entry.isCollection()) uiState.recentCollections.firstOrNull { it.id == entry.sourceId } else null
                                 val onEditCollection = if (uiState.isAdmin && matchingCollection != null) {
                                     { activeCollectionToEdit = matchingCollection }
                                 } else null
 
                                 StatementEntryCard(
                                     entry = entry,
-                                    isAdmin = uiState.isAdmin,
                                     onOpenReceipt = {
-                                        val receiptText = ReceiptManager.buildLedgerReceiptText(entry, branch)
-                                        activeReceiptData = ReceiptData(
-                                            title = "COMPROBANTE DE MOVIMIENTO",
-                                            receiptId = entry.id,
-                                            amount = entry.signedAmount.abs(),
-                                            branch = branch,
-                                            recipientPhone = branch.ownerPhone ?: branch.phone,
-                                            previousBalance = entry.balanceBefore,
-                                            newBalance = entry.balanceAfter,
-                                            concept = entry.description,
-                                            fullReceiptText = receiptText
-                                        )
+                                        activeReceiptData = entry.receiptFor(branch, uiState.statementEntries, uiState.moneyDeliveries)
                                     },
                                     onEditClicked = onEditCollection,
-                                    onReverseClicked = if (uiState.isAdmin && entry.reversalOfEntryId == null && !entry.description.startsWith("Reverso:")) {
+                                    onReverseClicked = if (uiState.isAdmin && !uiState.isReversing && !entry.reversed && entry.reversalOfEntryId == null) {
                                         { selectedEntryToReverse = entry }
                                     } else null
                                 )
@@ -491,7 +491,9 @@ fun BranchDetailScreen(
                             }
                         } else {
                             items(items = uiState.recentCollections, key = { it.id }) { collection ->
-                                val matchingEntry = uiState.statementEntries.firstOrNull { it.sourceId == collection.id || it.id == collection.id }
+                                val matchingEntry = findReversibleLedgerEntry(
+                                    uiState.statementEntries, LedgerSourceType.COLLECTION, collection.id
+                                )
                                 CollectionHistoryCard(
                                     collection = collection,
                                     branch = branch,
@@ -521,7 +523,7 @@ fun BranchDetailScreen(
                                     onEditClicked = if (uiState.isAdmin) {
                                         { activeCollectionToEdit = collection }
                                     } else null,
-                                    onReverseClicked = if (uiState.isAdmin && matchingEntry != null && matchingEntry.reversalOfEntryId == null && !matchingEntry.description.startsWith("Reverso:")) {
+                                    onReverseClicked = if (uiState.isAdmin && !uiState.isReversing && matchingEntry != null) {
                                         { selectedEntryToReverse = matchingEntry }
                                     } else null
                                 )
@@ -536,33 +538,13 @@ fun BranchDetailScreen(
                             }
                         } else {
                             items(items = uiState.moneyDeliveries, key = { it.id }) { delivery ->
-                                val matchingEntry = uiState.statementEntries.firstOrNull { it.sourceId == delivery.id.toString() || it.id == delivery.id.toString() }
+                                val matchingEntry = findReversibleLedgerEntry(
+                                    uiState.statementEntries, LedgerSourceType.MONEY_DELIVERY, delivery.id.toString()
+                                )
                                 MoneyDeliveryHistoryCard(
                                     delivery = delivery,
-                                    branch = branch,
-                                    onOpenReceipt = {
-                                        val receiptText = ReceiptManager.buildMoneyDeliveryReceiptText(
-                                            deliveryId = delivery.id.toString(),
-                                            branch = branch,
-                                            amount = delivery.deliveredAmount,
-                                            reason = delivery.reason,
-                                            cashBoxName = "Caja Principal",
-                                            notes = delivery.notes,
-                                            previousBalance = BigDecimal.ZERO,
-                                            newBalance = delivery.branchBalanceAfter
-                                        )
-                                        activeReceiptData = ReceiptData(
-                                            title = "COMPROBANTE DE ENTREGA DE DINERO",
-                                            receiptId = delivery.id.toString(),
-                                            amount = delivery.deliveredAmount,
-                                            branch = branch,
-                                            recipientPhone = branch.ownerPhone ?: branch.phone,
-                                            newBalance = delivery.branchBalanceAfter,
-                                            concept = delivery.reason,
-                                            fullReceiptText = receiptText
-                                        )
-                                    },
-                                    onReverseClicked = if (uiState.isAdmin && matchingEntry != null && matchingEntry.reversalOfEntryId == null && !matchingEntry.description.startsWith("Reverso:")) {
+                                    onOpenReceipt = { activeReceiptData = delivery.receiptFor(branch) },
+                                    onReverseClicked = if (uiState.isAdmin && !uiState.isReversing && !delivery.cancelled && matchingEntry != null) {
                                         { selectedEntryToReverse = matchingEntry }
                                     } else null
                                 )
@@ -643,7 +625,9 @@ fun BranchDetailHeaderCard(
     onRegisterManualResult: () -> Unit = {},
     onRegisterMoneyDelivery: () -> Unit = {},
     onRegisterCommission: () -> Unit = {},
-    onAbsorbLoss: () -> Unit = {}
+    onAbsorbLoss: () -> Unit = {},
+    onRegisterProfit: () -> Unit = onRegisterManualResult,
+    onRegisterLoss: () -> Unit = onRegisterManualResult
 ) {
     val roundedBalance = FinancialCalculator.roundMoney(branch.currentBalance)
 
@@ -929,22 +913,35 @@ fun BranchDetailHeaderCard(
                 }
 
                 Text(
-                    text = if (branch.historicalDebt > BigDecimal.ZERO) "SALDO OPERATIVO SEMANAL (ACTUAL)" else "BALANCE ACTUAL DE CUENTA CORRIENTE",
+                    text = "SALDO A FAVOR DEL PROPIETARIO",
                     style = MaterialTheme.typography.labelSmall,
                     color = Color.White.copy(alpha = 0.7f),
                     fontWeight = FontWeight.Bold
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = FinancialCalculator.formatCurrency(roundedBalance),
+                    text = FinancialCalculator.formatCurrency(branch.ownerBalance),
                     style = MaterialTheme.typography.headlineLarge,
                     fontWeight = FontWeight.Bold,
                     color = Color.White
                 )
 
+                Text(
+                    text = "Déficit operativo pendiente: ${FinancialCalculator.formatCurrency(branch.operatingDeficit)}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (branch.operatingDeficit > BigDecimal.ZERO) StatusAlertContent else Color.White.copy(alpha = 0.8f),
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "Saldo neto: ${FinancialCalculator.formatCurrency(roundedBalance)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.White.copy(alpha = 0.75f)
+                )
+
                 val (bg, fg, label) = when {
-                    roundedBalance > BigDecimal.ZERO -> Triple(StatusPendingBg, StatusPendingContent, "🟢 Por recoger (Lunes)")
-                    roundedBalance < BigDecimal.ZERO -> Triple(StatusAlertBg, StatusAlertContent, "🔴 Requiere dinero (Déficit)")
+                    branch.operatingDeficit > BigDecimal.ZERO && branch.ownerBalance > BigDecimal.ZERO -> Triple(StatusAlertBg, StatusAlertContent, "Cuenta mixta")
+                    branch.operatingDeficit > BigDecimal.ZERO -> Triple(StatusAlertBg, StatusAlertContent, "Requiere aporte")
+                    branch.ownerBalance > BigDecimal.ZERO -> Triple(StatusPendingBg, StatusPendingContent, "Por recoger")
                     else -> Triple(StatusNeutralBg, StatusNeutralContent, "⚪ Cuenta al día")
                 }
 
@@ -1003,7 +1000,7 @@ fun BranchDetailHeaderCard(
             }
 
             if (isAdmin) {
-                // Las 3 operaciones fundamentales del negocio (Cobro, Llevar Dinero, Cuadre Semanal)
+                // Fila 1: Movimientos de Efectivo (Pantalla 1: Cobrar / Llevar Dinero)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1011,35 +1008,47 @@ fun BranchDetailHeaderCard(
                     Button(
                         onClick = onRegisterCollection,
                         modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp),
                         shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue)
+                        colors = ButtonDefaults.buttonColors(containerColor = StatusReadyContent)
                     ) {
                         Icon(Icons.Default.Payments, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Cobro", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                        Text("Cobrar", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelMedium)
                     }
 
                     Button(
                         onClick = onRegisterMoneyDelivery,
-                        modifier = Modifier.weight(1.2f),
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp),
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue)
                     ) {
                         Icon(Icons.Default.LocalAtm, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Llevar Dinero", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                        Text("Llevar Dinero", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelMedium)
                     }
+                }
 
-                    Button(
-                        onClick = onRegisterWeeklySettlement,
-                        modifier = Modifier.weight(1.1f),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue)
-                    ) {
-                        Icon(Icons.Default.Calculate, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Cuadre", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-                    }
+                // Fila 2: Cierre Semanal (Pantalla 2: Cuadre del Lunes)
+                Button(
+                    onClick = if (branch.operatingDeficit > BigDecimal.ZERO) onRegisterLoss else onRegisterProfit,
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32))
+                ) {
+                    Icon(Icons.Default.TrendingUp, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (branch.operatingDeficit > BigDecimal.ZERO)
+                            "Cuadre (Lunes) • Saldar ${FinancialCalculator.formatCurrency(branch.operatingDeficit)}"
+                        else
+                            "Cuadre (Lunes)",
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
 
                 // Botón destacado para editar la información de la banca
@@ -1060,19 +1069,33 @@ fun BranchDetailHeaderCard(
                     Text("Editar Información de la Banca", fontWeight = FontWeight.Bold, color = Color.White)
                 }
             } else {
-                // Cobrador: Solo botón prominente para cobrar
-                Button(
-                    onClick = onRegisterCollection,
+                // Cobrador: Solo Cobrar y Llevar Dinero (sin botón de Cuadre)
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = StatusReadyContent)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Payments,
-                        contentDescription = null,
-                        modifier = Modifier.padding(end = 8.dp).size(20.dp)
-                    )
-                    Text("Registrar Cobro a Esta Banca", fontWeight = FontWeight.Bold)
+                    Button(
+                        onClick = onRegisterCollection,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = StatusReadyContent)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Payments,
+                            contentDescription = null,
+                            modifier = Modifier.padding(end = 6.dp).size(18.dp)
+                        )
+                        Text("Cobrar", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                    }
+                    OutlinedButton(
+                        onClick = onRegisterMoneyDelivery,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                        border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.7f))
+                    ) {
+                        Text("Llevar Dinero", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                    }
                 }
             }
         }
@@ -1216,7 +1239,6 @@ fun CollectionHistoryCard(
 @Composable
 fun MoneyDeliveryHistoryCard(
     delivery: MoneyDeliveryEntry,
-    branch: Branch,
     onOpenReceipt: () -> Unit,
     onReverseClicked: (() -> Unit)? = null
 ) {
@@ -1228,71 +1250,55 @@ fun MoneyDeliveryHistoryCard(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(14.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             Row(
-                modifier = Modifier.weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(42.dp)
-                        .clip(CircleShape)
-                        .background(StatusAlertContent.copy(alpha = 0.12f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.LocalAtm,
-                        contentDescription = null,
-                        tint = StatusAlertContent
-                    )
-                }
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = if (delivery.reason.isNotBlank()) delivery.reason else "Entrega de Dinero",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-
-                    val dateClean = delivery.businessDate.substringBefore('T')
-                    val notesText = if (!delivery.notes.isNullOrBlank()) " • ${delivery.notes}" else ""
-                    Text(
-                        text = "📅 $dateClean$notesText • Quedó en: ${FinancialCalculator.formatCurrency(delivery.branchBalanceAfter)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
+                Text(
+                    text = delivery.fundingSource.label,
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
                 Text(
                     text = FinancialCalculator.formatCurrency(delivery.deliveredAmount),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
-                    color = StatusAlertContent
+                    color = if (delivery.cancelled) StatusAlertContent else StatusReadyContent
                 )
-
+            }
+            Text(delivery.reason, style = MaterialTheme.typography.bodyMedium)
+            if (!delivery.notes.isNullOrBlank()) {
+                Text(delivery.notes, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(delivery.businessDate, style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        text = if (delivery.cancelled) "Entrega anulada"
+                            else "Saldo: ${FinancialCalculator.formatCurrency(delivery.branchBalanceAfter)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (delivery.cancelled) StatusAlertContent else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 IconButton(
                     onClick = onOpenReceipt,
-                    modifier = Modifier.size(34.dp)
+                    modifier = Modifier.size(48.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.Share,
-                        contentDescription = "Enviar por WhatsApp",
+                        contentDescription = "Ver comprobante de entrega",
                         tint = WhatsAppDarkGreen,
                         modifier = Modifier.size(18.dp)
                     )
@@ -1301,7 +1307,7 @@ fun MoneyDeliveryHistoryCard(
                 if (onReverseClicked != null) {
                     IconButton(
                         onClick = onReverseClicked,
-                        modifier = Modifier.size(34.dp)
+                        modifier = Modifier.size(48.dp)
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.Undo,
@@ -1323,11 +1329,15 @@ fun WeeklySettlementCard(settlement: WeeklySettlement) {
             Text("${settlement.weekStart} al ${settlement.weekEnd}", fontWeight = FontWeight.Bold)
             Text("Ventas ${FinancialCalculator.formatCurrency(settlement.salesAmount)} · Premios ${FinancialCalculator.formatCurrency(settlement.prizesAmount)}")
             Text("Comisión ${settlement.commissionRate}%: ${FinancialCalculator.formatCurrency(settlement.commissionAmount)}")
-            Text("Entregado ${FinancialCalculator.formatCurrency(settlement.cashDeliveredAmount)}")
-            Text("Balance semanal: ${FinancialCalculator.formatCurrency(settlement.weeklyBalance)}", fontWeight = FontWeight.Bold)
-            Text("Saldo: ${FinancialCalculator.formatCurrency(settlement.balanceBefore)} → ${FinancialCalculator.formatCurrency(settlement.balanceAfter)}", style = MaterialTheme.typography.bodySmall)
+            Text("Resultado semanal: ${FinancialCalculator.formatCurrency(settlement.weeklyBalance)}", fontWeight = FontWeight.Bold)
+            Text("A favor del propietario: ${FinancialCalculator.formatCurrency(settlement.ownerBalanceBefore)} → ${FinancialCalculator.formatCurrency(settlement.ownerBalanceAfter)}", style = MaterialTheme.typography.bodySmall)
+            Text("Déficit operativo: ${FinancialCalculator.formatCurrency(settlement.operatingDeficitBefore)} → ${FinancialCalculator.formatCurrency(settlement.operatingDeficitAfter)}", style = MaterialTheme.typography.bodySmall)
+            Text("Saldo neto: ${FinancialCalculator.formatCurrency(settlement.balanceBefore)} → ${FinancialCalculator.formatCurrency(settlement.balanceAfter)}", style = MaterialTheme.typography.bodySmall)
             Text(
                 text = when (settlement.status) {
+                    "closed" -> "Estado: semana cerrada"
+                    "needs_funding" -> "Estado: requiere aporte"
+                    "partially_funded" -> "Estado: aporte parcial"
                     "partially_paid" -> "Estado: pago parcial"
                     "paid" -> "Estado: pagado"
                     "negative_balance" -> "Estado: balance negativo"
@@ -1346,7 +1356,6 @@ fun WeeklySettlementCard(settlement: WeeklySettlement) {
 @Composable
 fun StatementEntryCard(
     entry: LedgerEntry,
-    isAdmin: Boolean = true,
     onOpenReceipt: () -> Unit = {},
     onEditClicked: (() -> Unit)? = null,
     onReverseClicked: (() -> Unit)? = null
@@ -1359,119 +1368,145 @@ fun StatementEntryCard(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(14.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             val isNegative = entry.isNegativeMovement()
             val isMoneyDelivery = entry.isMoneyDelivery()
             val isCollection = entry.isCollection()
-            val isReversed = entry.reversalOfEntryId != null || entry.description.startsWith("Reverso:")
+            val isReversed = entry.reversed || entry.reversalOfEntryId != null || entry.description.startsWith("Reverso:")
 
-            Row(
-                modifier = Modifier.weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                val (icon, tint) = when {
-                    isCollection -> Pair(Icons.Default.Payments, StatusReadyContent)
-                    isMoneyDelivery -> Pair(Icons.Default.LocalAtm, StatusAlertContent)
-                    isNegative -> Pair(Icons.Default.LocalAtm, StatusAlertContent)
-                    else -> Pair(Icons.Default.Add, StatusReadyContent)
-                }
-
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(tint.copy(alpha = 0.12f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(imageVector = icon, contentDescription = null, tint = tint)
-                }
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = entry.description,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (isMoneyDelivery) {
-                        Text(
-                            text = if (isAdmin) "🏦 Salida de Caja Chica para Premios" else "🏦 Entrega de Efectivo para Premios",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = StatusAlertContent,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                    val creatorText = if (entry.createdBy.isNotBlank()) " • 👤 ${entry.createdBy}" else ""
-                    Text(
-                        text = "${entry.businessDate.substringBefore('T')}$creatorText • Había: ${FinancialCalculator.formatCurrency(entry.balanceBefore)} → Quedó: ${FinancialCalculator.formatCurrency(entry.balanceAfter)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+            val (icon, tint) = when {
+                isCollection -> Pair(Icons.Default.Payments, StatusReadyContent)
+                isMoneyDelivery -> Pair(Icons.Default.LocalAtm, if (isNegative) StatusAlertContent else StatusReadyContent)
+                isNegative -> Pair(Icons.Default.LocalAtm, StatusAlertContent)
+                else -> Pair(Icons.Default.Add, StatusReadyContent)
             }
 
+            // Fila Superior: Icono + Título/Descripción + Monto Destacado
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(tint.copy(alpha = 0.12f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(imageVector = icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+                    }
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = entry.description,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (isMoneyDelivery) {
+                            Text(
+                                text = when {
+                                    entry.reversed -> "Entrega anulada"
+                                    entry.fundingSource != null -> "Origen: ${entry.fundingSource.label}"
+                                    else -> "Entrega de efectivo"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (entry.reversed) StatusAlertContent else PrimaryBlue,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+
                 val amountColor = if (isNegative) StatusAlertContent else StatusReadyContent
                 val prefix = if (isNegative) "- " else "+ "
 
                 Text(
                     text = "$prefix${FinancialCalculator.formatCurrency(entry.signedAmount.abs())}",
-                    style = MaterialTheme.typography.titleSmall,
+                    style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = amountColor,
-                    maxLines = 1
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(start = 8.dp)
                 )
+            }
 
-                IconButton(
-                    onClick = onOpenReceipt,
-                    modifier = Modifier.size(34.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Share,
-                        contentDescription = "Ver y Enviar Comprobante",
-                        tint = WhatsAppDarkGreen,
-                        modifier = Modifier.size(18.dp)
+            // Fila Inferior: Trazabilidad contable (Había -> Quedó) y Acciones
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val creatorText = if (entry.createdBy.isNotBlank()) " • 👤 ${entry.createdBy}" else ""
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "${entry.businessDate.substringBefore('T')}$creatorText",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "Había: ${FinancialCalculator.formatCurrency(entry.balanceBefore)}\nQuedó: ${FinancialCalculator.formatCurrency(entry.balanceAfter)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
 
-                if (onEditClicked != null && !isReversed) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
                     IconButton(
-                        onClick = onEditClicked,
-                        modifier = Modifier.size(34.dp)
+                        onClick = onOpenReceipt,
+                        modifier = Modifier.size(32.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Edit,
-                            contentDescription = "Editar Recibo de Pago",
-                            tint = PrimaryBlue,
-                            modifier = Modifier.size(18.dp)
+                            imageVector = Icons.Default.Share,
+                            contentDescription = "Ver y Enviar Comprobante",
+                            tint = WhatsAppDarkGreen,
+                            modifier = Modifier.size(17.dp)
                         )
                     }
-                }
 
-                if (onReverseClicked != null && !isReversed) {
-                    IconButton(
-                        onClick = onReverseClicked,
-                        modifier = Modifier.size(34.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.Undo,
-                            contentDescription = "Anular / Arreglar Transacción",
-                            tint = StatusAlertContent,
-                            modifier = Modifier.size(18.dp)
-                        )
+                    if (onEditClicked != null && !isReversed) {
+                        IconButton(
+                            onClick = onEditClicked,
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Edit,
+                                contentDescription = "Editar Recibo de Pago",
+                                tint = PrimaryBlue,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+                    }
+
+                    if (onReverseClicked != null && !isReversed) {
+                        IconButton(
+                            onClick = onReverseClicked,
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Undo,
+                                contentDescription = "Anular / Arreglar Transacción",
+                                tint = StatusAlertContent,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
                     }
                 }
             }

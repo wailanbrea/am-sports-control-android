@@ -83,6 +83,7 @@ internal fun findReversibleLedgerEntry(
     val originalEntry = entries.firstOrNull { entry ->
         entry.sourceType == sourceType &&
             entry.sourceId == sourceId &&
+            !entry.reversed &&
             entry.reversalOfEntryId == null &&
             !entry.description.startsWith("Anulación", ignoreCase = true)
     } ?: return null

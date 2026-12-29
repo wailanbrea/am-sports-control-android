@@ -100,7 +100,9 @@ interface ApiService {
     @GET("weekly-settlements")
     suspend fun weeklySettlements(
         @Header("Authorization") bearerToken: String,
-        @Query("branch_id") branchId: String? = null
+        @Query("branch_id") branchId: String? = null,
+        @Query("start_date") startDate: String? = null,
+        @Query("end_date") endDate: String? = null
     ): Response<ApiEnvelope<List<WeeklySettlementResponse>>>
 
     @POST("weekly-settlements")
@@ -185,6 +187,13 @@ interface ApiService {
         @Body request: CreateMoneyDeliveryRequest
     ): Response<ApiEnvelope<MoneyDeliveryResponse>>
 
+    @POST("money-deliveries/other-funds")
+    suspend fun createOtherFundsDelivery(
+        @Header("Authorization") bearerToken: String,
+        @Header("Idempotency-Key") idempotencyKey: String,
+        @Body request: CreateMoneyDeliveryRequest
+    ): Response<ApiEnvelope<MoneyDeliveryResponse>>
+
     @GET("collectors")
     suspend fun collectors(
         @Header("Authorization") bearerToken: String
@@ -215,13 +224,25 @@ interface ApiService {
 data class ApiEnvelope<T>(val success: Boolean = false, val message: String? = null, val data: T? = null)
 
 @JsonClass(generateAdapter = true)
+data class ApiValidationError(
+    val message: String? = null,
+    val errors: Map<String, List<String>>? = null
+)
+
+@JsonClass(generateAdapter = true)
 data class LoginRequest(val email: String, val password: String, val device_name: String)
 
 @JsonClass(generateAdapter = true)
 data class LoginData(val token: String, val user: ApiUser)
 
 @JsonClass(generateAdapter = true)
-data class ApiUser(val id: Long, val name: String, val email: String, val role: String? = null)
+data class ApiUser(
+    val id: Long,
+    val name: String,
+    val email: String,
+    val role: String? = null,
+    val company_name: String? = null
+)
 
 @JsonClass(generateAdapter = true)
 data class ApiCreator(val id: Long? = null, val name: String? = null, val email: String? = null)
@@ -297,7 +318,8 @@ data class CollectionResponse(
     val notes: String? = null,
     val status: String? = null,
     val creator_name: String? = null,
-    val creator: ApiCreator? = null
+    val creator: ApiCreator? = null,
+    val created_by: Long? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -318,8 +340,7 @@ data class CreateWeeklySettlementRequest(
     val prizes_amount: String,
     val commission_rate: String,
     val commission_amount: String? = null,
-    val cash_delivered_amount: String,
-    val absorb_loss: Boolean? = true,
+    val cash_delivered_amount: String = "0.00",
     val notes: String? = null
 )
 
@@ -338,9 +359,17 @@ data class WeeklySettlementResponse(
     val weekly_balance: String?,
     val balance_before: String?,
     val balance_after: String?,
+    val new_deficit_amount: String? = null,
+    val owner_balance_before: String? = null,
+    val owner_balance_after: String? = null,
+    val operating_deficit_before: String? = null,
+    val operating_deficit_after: String? = null,
     val notes: String? = null,
     val status: String? = null,
-    val settlement_type: String? = null
+    val settlement_type: String? = null,
+    val branch: BranchResponse? = null,
+    val created_by: ApiUser? = null,
+    val created_at: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -425,6 +454,8 @@ data class BranchResponse(
     val route: String? = null,
     val operator_name: String? = null,
     val current_balance: String? = null,
+    val owner_balance: String? = null,
+    val operating_deficit: String? = null,
     val historical_debt: String? = null,
     val commission_rate: String? = null,
     val status: String? = null,
@@ -472,6 +503,8 @@ data class AdvanceResponse(
 data class LedgerEntryResponse(
     val id: Long?,
     val branch_id: Long?,
+    val funding_source: String? = null,
+    val reversed_at: String? = null,
     val source_type: String? = null,
     val source_id: Long? = null,
     val entry_type: String? = null,
@@ -482,12 +515,14 @@ data class LedgerEntryResponse(
     val description: String? = null,
     val creator_name: String? = null,
     val creator: ApiCreator? = null,
+    val created_by: Long? = null,
     val reversal_of_entry_id: Long? = null,
     val branch: BranchResponse? = null
 )
 
 @JsonClass(generateAdapter = true)
 data class DashboardResponse(
+    val company_name: String? = null,
     val receivable_total: String? = null,
     val branch_credit_total: String? = null,
     val net_position: String? = null,
@@ -513,7 +548,9 @@ data class CreateManualResultRequest(
     val branch_id: Long,
     val amount: String,
     val business_date: String,
-    val notes: String? = null
+    val notes: String? = null,
+    val loan_abono: String? = null,
+    val cash_box_id: Long? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -526,30 +563,40 @@ data class ManualResultResponse(
     val notes: String? = null,
     val status: String? = null,
     val requires_money_delivery: Boolean? = null,
-    val balance_after: String? = null
+    val balance_before: String? = null,
+    val balance_after: String? = null,
+    val new_deficit_amount: String? = null,
+    val suggested_delivery_amount: String? = null,
+    val owner_balance_before: String? = null,
+    val owner_balance_after: String? = null,
+    val operating_deficit_before: String? = null,
+    val operating_deficit_after: String? = null
 )
 
 @JsonClass(generateAdapter = true)
 data class CreateMoneyDeliveryRequest(
     val branch_id: Long,
     val amount: String,
+    val funding_source: String,
     val gross_amount: String? = null,
     val commission_rate: String? = null,
     val commission_amount: String? = null,
     val suggested_amount: String? = null,
     val manual_result_id: Long? = null,
+    val weekly_settlement_id: Long? = null,
     val cash_box_id: Long? = null,
     val business_date: String,
     val reason: String,
-    val notes: String? = null,
-    val adjust_branch_balance: Boolean? = null
+    val notes: String? = null
 )
 
 @JsonClass(generateAdapter = true)
 data class MoneyDeliveryResponse(
     val id: Long?,
     val branch_id: Long?,
+    val funding_source: String? = null,
     val manual_result_id: Long? = null,
+    val weekly_settlement_id: Long? = null,
     val suggested_amount: String? = null,
     val gross_amount: String? = null,
     val commission_rate: String? = null,
@@ -559,7 +606,12 @@ data class MoneyDeliveryResponse(
     val reason: String?,
     val notes: String? = null,
     val status: String? = null,
+    val branch_balance_before: String? = null,
     val branch_balance_after: String? = null,
+    val owner_balance_after: String? = null,
+    val operating_deficit_after: String? = null,
+    val deficit_covered_amount: String? = null,
+    val remaining_deficit_amount: String? = null,
     val creator_name: String? = null,
     val creator: ApiCreator? = null
 )

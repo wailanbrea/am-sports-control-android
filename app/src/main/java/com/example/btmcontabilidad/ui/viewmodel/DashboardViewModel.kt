@@ -6,6 +6,7 @@ import com.example.btmcontabilidad.data.repository.RepositoryContainer
 import com.example.btmcontabilidad.domain.calculator.FinancialCalculator
 import com.example.btmcontabilidad.domain.model.BranchStatus
 import com.example.btmcontabilidad.domain.model.LedgerEntry
+import com.example.btmcontabilidad.domain.model.isCollectorMovement
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -27,9 +28,11 @@ data class DashboardUiState(
     val pendingBranchesCount: Int = 0,
     val creditBranchesCount: Int = 0,
     val recentTransactions: List<LedgerEntry> = emptyList(),
+    val collectorTransactions: List<LedgerEntry> = emptyList(),
     val cashBalance: BigDecimal = BigDecimal.ZERO,
     val isAdmin: Boolean = false,
-    val branchesMap: Map<String, com.example.btmcontabilidad.domain.model.Branch> = emptyMap()
+    val branchesMap: Map<String, com.example.btmcontabilidad.domain.model.Branch> = emptyMap(),
+    val companyName: String = "Bsolutions.dev"
 )
 
 class DashboardViewModel(
@@ -58,24 +61,28 @@ class DashboardViewModel(
             val isAdmin = repositoryContainer.isAdmin
             val hasExisting = _uiState.value.totalReceivable != BigDecimal.ZERO || _uiState.value.recentTransactions.isNotEmpty()
             if (!hasExisting) {
-                _uiState.update { it.copy(isLoading = true, errorMessage = null, isAdmin = isAdmin) }
+                _uiState.update { it.copy(isLoading = true, errorMessage = null, isAdmin = isAdmin, companyName = repositoryContainer.currentCompanyName) }
             } else {
-                _uiState.update { it.copy(isAdmin = isAdmin) }
+                _uiState.update { it.copy(isAdmin = isAdmin, companyName = repositoryContainer.currentCompanyName) }
             }
             try {
-                val snapshotDeferred = async { repositoryContainer.dashboard() }
-                val branchesDeferred = async {
-                    try {
-                        repositoryContainer.branchRepository.fetchBranches()
-                    } catch (_: Exception) {
-                        repositoryContainer.branchRepository.getBranches().firstOrNull().orEmpty()
-                    }
-                }
-                val snapshot = snapshotDeferred.await()
+                val snapshot = repositoryContainer.dashboard()
                 FinancialCalculator.setCurrencyCode(snapshot.currencyCode)
-                val allBranches = branchesDeferred.await()
+                val allBranches = try {
+                    repositoryContainer.branchRepository.fetchBranches()
+                } catch (_: Exception) {
+                    repositoryContainer.branchRepository.getBranches().firstOrNull().orEmpty()
+                }
                 val activeBranches = allBranches.filter { it.status == BranchStatus.ACTIVE }
                 val branchesMap = allBranches.associateBy { it.id }
+
+                val allLedgerEntries = try {
+                    repositoryContainer.ledgerRepository.getLedgerEntries().firstOrNull().orEmpty()
+                } catch (_: Exception) {
+                    emptyList()
+                }
+                val sourceForCollectors = if (allLedgerEntries.isNotEmpty()) allLedgerEntries else snapshot.recentActivity
+                val collectorEntries = sourceForCollectors.filter { it.isCollectorMovement() }
 
                 _uiState.value = DashboardUiState(
                     isLoading = false,
@@ -86,11 +93,13 @@ class DashboardViewModel(
                     collectionsTotal = snapshot.collectionsTotal,
                     advancesTotal = snapshot.advancesTotal,
                     moneyDeliveredTotal = snapshot.moneyDeliveredTotal,
-                    pendingBranchesCount = activeBranches.count { it.currentBalance > BigDecimal.ZERO },
-                    creditBranchesCount = activeBranches.count { it.currentBalance < BigDecimal.ZERO },
+                    pendingBranchesCount = activeBranches.count { it.ownerBalance > BigDecimal.ZERO },
+                    creditBranchesCount = activeBranches.count { it.operatingDeficit > BigDecimal.ZERO },
                     recentTransactions = snapshot.recentActivity,
+                    collectorTransactions = collectorEntries,
                     cashBalance = snapshot.cashBalance,
-                    branchesMap = branchesMap
+                    branchesMap = branchesMap,
+                    companyName = snapshot.companyName.ifBlank { repositoryContainer.currentCompanyName }
                 )
             } catch (e: Exception) {
                 _uiState.update {

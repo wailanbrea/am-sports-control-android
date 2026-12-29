@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,25 +47,34 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun AppRoot() {
     val context = LocalContext.current.applicationContext
-    val provider = remember(context) { BackendApiProvider(context) }
+    val provider = remember(context) { RepositoryContainer.get(context).provider }
     var isStarting by remember { mutableStateOf(true) }
     var isAuthenticated by remember { mutableStateOf(provider.isAuthenticated()) }
 
     LaunchedEffect(Unit) {
+        if (provider.isAuthenticated()) {
+            val user = provider.fetchCurrentUser()
+            if (user == null && !provider.isAuthenticated()) {
+                isAuthenticated = false
+            }
+        }
         delay(900)
         isStarting = false
-    }
-
-    LaunchedEffect(isAuthenticated) {
-        if (isAuthenticated) {
-            provider.fetchCurrentUser()
-        }
     }
 
     when {
         isStarting -> StartupScreen()
         isAuthenticated -> {
             androidx.compose.runtime.key(provider.session.userEmail() ?: "authenticated_user") {
+                val sessionOwner = remember {
+                    object : androidx.lifecycle.ViewModelStoreOwner {
+                        override val viewModelStore = androidx.lifecycle.ViewModelStore()
+                    }
+                }
+                DisposableEffect(sessionOwner) {
+                    onDispose { sessionOwner.viewModelStore.clear() }
+                }
+                CompositionLocalProvider(androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner provides sessionOwner) {
                 MainAppShell(
                     onLogout = {
                         provider.logout()
@@ -71,6 +82,7 @@ private fun AppRoot() {
                         isAuthenticated = false
                     }
                 )
+                }
             }
         }
         else -> LoginScreen(onLoginSuccess = { isAuthenticated = true })

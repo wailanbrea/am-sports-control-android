@@ -6,5 +6,13 @@ import kotlinx.serialization.Serializable
 enum class CollectionStatus(val label: String) {
     REGISTERED("Registrado"),
     VERIFIED("Verificado"),
-    CANCELLED("Cancelado")
+    CANCELLED("Cancelado");
+
+    companion object {
+        fun fromApiStatus(value: String?): CollectionStatus = when (value?.lowercase()) {
+            "confirmed", "verified" -> VERIFIED
+            "reversed", "cancelled", "canceled" -> CANCELLED
+            else -> REGISTERED
+        }
+    }
 }

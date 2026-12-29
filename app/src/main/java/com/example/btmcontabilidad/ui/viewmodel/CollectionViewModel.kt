@@ -58,13 +58,21 @@ class CollectionViewModel(
     init {
         val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
         _uiState.update { it.copy(businessDateInput = today) }
-        loadBranches()
     }
 
     private var loadJob: kotlinx.coroutines.Job? = null
 
     fun loadBranches(preselectedBranchId: String? = null) {
         val hasExisting = _uiState.value.availableBranches.isNotEmpty()
+        if (hasExisting && !preselectedBranchId.isNullOrBlank()) {
+            val existing = _uiState.value.availableBranches.find {
+                it.id == preselectedBranchId || it.code.equals(preselectedBranchId, ignoreCase = true)
+            }
+            if (existing != null) {
+                selectBranch(existing.id)
+                return
+            }
+        }
         if (hasExisting && preselectedBranchId == null && loadJob?.isActive == true) {
             return
         }
@@ -111,14 +119,16 @@ class CollectionViewModel(
                         availableBranches = activeBranches,
                         selectedBranchId = defaultBranch?.id ?: "",
                         selectedBranch = defaultBranch,
-                        previousBalance = defaultBranch?.currentBalance ?: BigDecimal.ZERO,
+                        previousBalance = defaultBranch?.ownerBalance ?: BigDecimal.ZERO,
                         collectors = collectorsList,
                         selectedCollector = collectorsList.firstOrNull()
                     )
                     calculateProjections(newState)
                 }
 
-                defaultBranch?.let { loadBranchBalanceBreakdown(it.id, it.currentBalance) }
+                defaultBranch?.let { loadBranchBalanceBreakdown(it.ownerBalance) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
@@ -136,38 +146,18 @@ class CollectionViewModel(
         val updatedState = _uiState.value.copy(
             selectedBranchId = branchId,
             selectedBranch = branch,
-            previousBalance = branch?.currentBalance ?: BigDecimal.ZERO
+            previousBalance = branch?.ownerBalance ?: BigDecimal.ZERO
         )
         _uiState.value = calculateProjections(updatedState)
-        branch?.let { loadBranchBalanceBreakdown(it.id, it.currentBalance) }
+        branch?.let { loadBranchBalanceBreakdown(it.ownerBalance) }
     }
 
-    private fun loadBranchBalanceBreakdown(branchId: String, totalBalance: BigDecimal) {
-        viewModelScope.launch {
-            try {
-                val entries = repositoryContainer.ledgerRepository.getBranchLedger(branchId).firstOrNull() ?: emptyList()
-                val mondayStr = getMondayOfCurrentWeek()
-
-                // Filtrar movimientos de esta semana (>= lunes actual)
-                val thisWeekEntries = entries.filter { entry ->
-                    entry.businessDate.substringBefore('T') >= mondayStr
-                }
-
-                val thisWeekDelta = thisWeekEntries.fold(BigDecimal.ZERO) { acc, entry ->
-                    acc.add(entry.signedAmount)
-                }
-
-                val old = totalBalance.subtract(thisWeekDelta)
-
-                _uiState.update { state ->
-                    state.copy(
-                        thisWeekBalance = FinancialCalculator.roundMoney(thisWeekDelta),
-                        oldBalance = FinancialCalculator.roundMoney(old)
-                    )
-                }
-            } catch (_: Exception) {
-                // Si falla cálculo histórico detallado, mantener total
-            }
+    private fun loadBranchBalanceBreakdown(ownerBalance: BigDecimal) {
+        _uiState.update {
+            it.copy(
+                thisWeekBalance = BigDecimal.ZERO,
+                oldBalance = FinancialCalculator.roundMoney(ownerBalance)
+            )
         }
     }
 
@@ -284,12 +274,4 @@ class CollectionViewModel(
         )
     }
 
-    private companion object {
-        fun getMondayOfCurrentWeek(): String {
-            val cal = java.util.Calendar.getInstance()
-            cal.firstDayOfWeek = java.util.Calendar.MONDAY
-            cal.set(java.util.Calendar.DAY_OF_WEEK, java.util.Calendar.MONDAY)
-            return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(cal.time)
-        }
-    }
 }

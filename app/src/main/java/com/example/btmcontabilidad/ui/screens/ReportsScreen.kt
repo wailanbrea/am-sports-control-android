@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Assessment
+import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Download
@@ -43,6 +44,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import com.example.btmcontabilidad.data.repository.RepositoryContainer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -82,10 +84,11 @@ fun ReportsScreen(
     onNavigateToExport: () -> Unit = {},
     onNavigateToCollectors: () -> Unit = {},
     onNavigateToExpense: () -> Unit = {},
+    onNavigateToPeriodicoRiferos: () -> Unit = {},
     onLogout: () -> Unit = {}
 ) {
     val context = LocalContext.current.applicationContext
-    val provider = remember(context) { BackendApiProvider(context) }
+    val provider = remember(context) { RepositoryContainer.get(context).provider }
     val isAdmin = provider.isAdmin
 
     var currentUserName by remember { mutableStateOf(provider.session.userName().orEmpty()) }
@@ -156,7 +159,36 @@ fun ReportsScreen(
                 )
             }
 
+            if (!isAdmin) {
+                item {
+                    ReportMenuItemCard(
+                        title = "Estado de Cuenta de Mis Bancas",
+                        subtitle = "Seleccione una banca asignada para ver su saldo, cobros y entregas",
+                        icon = Icons.AutoMirrored.Filled.ReceiptLong,
+                        onClick = onNavigateToBancas
+                    )
+                }
+            }
+
             if (isAdmin) {
+                item {
+                    ReportMenuItemCard(
+                        title = "Periódico Riferos (Cuadre Semanal)",
+                        subtitle = "Detalle semanal de ventas, premios, comisiones y resultado (ganó / perdió) por banca",
+                        icon = Icons.Default.Assessment,
+                        onClick = onNavigateToPeriodicoRiferos
+                    )
+                }
+
+                item {
+                    ReportMenuItemCard(
+                        title = "Informe Diario por Cobrador",
+                        subtitle = "Liquidación y cobros diarios consolidados por cobrador y fecha",
+                        icon = Icons.Default.Badge,
+                        onClick = onNavigateToCollectors
+                    )
+                }
+
                 item {
                     ReportMenuItemCard(
                         title = "Estado de Cuenta Consolidado",
@@ -393,11 +425,6 @@ private fun ServerConfigurationCard() {
                 "Conexión al servidor",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold
-            )
-            Text(
-                "URL de la API backend.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             OutlinedTextField(
                 value = baseUrl,

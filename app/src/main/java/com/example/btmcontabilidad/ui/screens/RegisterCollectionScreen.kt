@@ -81,16 +81,15 @@ import java.math.BigDecimal
 fun RegisterCollectionScreen(
     initialBranchId: String? = null,
     viewModel: CollectionViewModel = viewModel(),
-    onNavigateBack: () -> Unit = {}
+    onNavigateBack: () -> Unit = {},
+    onSwitchToDelivery: (String) -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var expandedDropdown by remember { mutableStateOf(false) }
 
     LaunchedEffect(initialBranchId) {
-        if (!initialBranchId.isNullOrBlank() || uiState.availableBranches.isEmpty()) {
-            viewModel.loadBranches(initialBranchId)
-        }
+        viewModel.loadBranches(initialBranchId)
     }
 
 
@@ -147,7 +146,7 @@ fun RegisterCollectionScreen(
             TopAppBar(
                 title = {
                     Text(
-                        text = "Registrar Cobro",
+                        text = "Cobrar / Llevar Dinero",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold
                     )
@@ -180,6 +179,51 @@ fun RegisterCollectionScreen(
                     .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
+                // Selector superior: [ Cobrar Dinero ] | [ Llevar Dinero ]
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = {},
+                            modifier = Modifier.weight(1f).height(44.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = DeepNavy,
+                                contentColor = Color.White
+                            )
+                        ) {
+                            Text(
+                                text = "Cobrar Dinero",
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+
+                        Button(
+                            onClick = {
+                                val currentBranchId = uiState.selectedBranch?.id ?: initialBranchId.orEmpty()
+                                onSwitchToDelivery(currentBranchId)
+                            },
+                            modifier = Modifier.weight(1f).height(44.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        ) {
+                            Text(
+                                text = "Llevar Dinero",
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+
                 // Branch Selector Dropdown
                 item {
                     ExposedDropdownMenuBox(
@@ -218,9 +262,10 @@ fun RegisterCollectionScreen(
                 // Current Debt / Balance Banner con Desglose Semanal vs Saldo Viejo
                 item {
                     val balance = uiState.previousBalance
+                    val deficit = uiState.selectedBranch?.operatingDeficit ?: BigDecimal.ZERO
                     val (bg, fg, label) = when {
+                        deficit > BigDecimal.ZERO -> Triple(StatusAlertBg, StatusAlertContent, "Déficit pendiente")
                         balance > BigDecimal.ZERO -> Triple(StatusPendingBg, StatusPendingContent, "Por cobrar")
-                        balance < BigDecimal.ZERO -> Triple(StatusAlertBg, StatusAlertContent, "Por enviar")
                         else -> Triple(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.onSurfaceVariant, "Al día")
                     }
 
@@ -242,11 +287,7 @@ fun RegisterCollectionScreen(
                             ) {
                                 Column {
                                     Text(
-                                        text = when {
-                                            balance > BigDecimal.ZERO -> "DEUDA TOTAL A RECOGER"
-                                            balance < BigDecimal.ZERO -> "DÉFICIT EN BANCA (PREMIOS)"
-                                            else -> "SALDO ACTUAL DE LA BANCA"
-                                        },
+                                        text = "SALDO A FAVOR DEL PROPIETARIO",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = Color.White.copy(alpha = 0.7f),
                                         fontWeight = FontWeight.Bold
@@ -268,6 +309,14 @@ fun RegisterCollectionScreen(
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                     )
                                 }
+                            }
+
+                            if (deficit > BigDecimal.ZERO) {
+                                Text(
+                                    text = "Déficit operativo: ${FinancialCalculator.formatCurrency(deficit)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = StatusAlertContent
+                                )
                             }
 
                             // Desglose: Esta semana vs Saldo Viejo (Anterior)
@@ -477,7 +526,7 @@ fun RegisterCollectionScreen(
                                 value = uiState.referenceInput,
                                 onValueChange = { viewModel.updateReference(it) },
                                 modifier = Modifier.fillMaxWidth(),
-                                label = { Text("No. de Referencia / Comprobante (opcional)") },
+                                label = { Text("No. de Referencia") },
                                 shape = RoundedCornerShape(12.dp),
                                 singleLine = true
                             )
@@ -487,7 +536,7 @@ fun RegisterCollectionScreen(
                                  value = uiState.businessDateInput,
                                  onValueChange = {},
                                  modifier = Modifier.fillMaxWidth(),
-                                 label = { Text("Fecha Operativa (automática)") },
+                                 label = { Text("Fecha Operativa") },
                                  readOnly = true,
                                  shape = RoundedCornerShape(12.dp),
                                  singleLine = true
@@ -498,7 +547,7 @@ fun RegisterCollectionScreen(
                                 value = uiState.notesInput,
                                 onValueChange = { viewModel.updateNotes(it) },
                                 modifier = Modifier.fillMaxWidth(),
-                                label = { Text("Observaciones (opcional)") },
+                                label = { Text("Observaciones") },
                                 shape = RoundedCornerShape(12.dp)
                             )
                         }
@@ -514,7 +563,7 @@ fun RegisterCollectionScreen(
                     ) {
                         Column(modifier = Modifier.padding(16.dp)) {
                             Text(
-                                text = "Proyección de Balance Pos-Cobro:",
+                                text = "Proyección:",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -554,7 +603,7 @@ fun RegisterCollectionScreen(
                                         color = StatusAlertContent
                                     )
                                     Text(
-                                        text = "El cobro excede la deuda actual de la banca. La banca quedará con un saldo a favor de ${FinancialCalculator.formatCurrency(uiState.projectedNewBalance)}.",
+                                        text = "El cobro excede el saldo a favor.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = StatusAlertContent
                                     )
@@ -568,7 +617,10 @@ fun RegisterCollectionScreen(
                 item {
                     Button(
                         onClick = { viewModel.submitCollection() },
-                        enabled = !uiState.isSubmitting && uiState.amountInput.isNotBlank(),
+                        enabled = !uiState.isSubmitting
+                            && uiState.amountInput.isNotBlank()
+                            && !uiState.isOvercollectionWarning
+                            && (uiState.selectedBranch?.operatingDeficit ?: BigDecimal.ZERO).signum() == 0,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(52.dp),

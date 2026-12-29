@@ -16,14 +16,18 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -46,16 +50,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.btmcontabilidad.data.repository.RepositoryContainer
+import com.example.btmcontabilidad.domain.model.Branch
 import com.example.btmcontabilidad.domain.model.LedgerEntry
+import com.example.btmcontabilidad.ui.components.WhatsAppDarkGreen
 import com.example.btmcontabilidad.ui.theme.DeepNavy
 import com.example.btmcontabilidad.ui.theme.PrimaryBlue
 import com.example.btmcontabilidad.ui.theme.StatusAlertBg
 import com.example.btmcontabilidad.ui.theme.StatusAlertContent
 import com.example.btmcontabilidad.ui.theme.StatusReadyBg
 import com.example.btmcontabilidad.ui.theme.StatusReadyContent
+import com.example.btmcontabilidad.util.PdfReportGenerator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -69,10 +77,13 @@ import java.util.Locale
 fun ExportScreen(
     onNavigateBack: () -> Unit = {}
 ) {
-    val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    val activityContext = LocalContext.current
+    val context = activityContext.applicationContext
     val repository = remember { RepositoryContainer.Instance.ledgerRepository }
+    val branchRepository = remember { RepositoryContainer.Instance.branchRepository }
     val scope = rememberCoroutineScope()
     var entries by remember { mutableStateOf<List<LedgerEntry>>(emptyList()) }
+    var branches by remember { mutableStateOf<List<Branch>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
     var isExporting by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
@@ -83,8 +94,13 @@ fun ExportScreen(
         errorMessage = null
         try {
             entries = repository.getLedgerEntries().first()
+            branches = try {
+                branchRepository.fetchBranches()
+            } catch (_: Exception) {
+                branchRepository.getBranches().first()
+            }
         } catch (exception: Exception) {
-            errorMessage = exception.message ?: "No se pudo cargar el libro mayor"
+            errorMessage = exception.message ?: "No se pudo cargar los datos"
         } finally {
             isLoading = false
         }
@@ -225,7 +241,148 @@ fun ExportScreen(
 
                 item {
                     Text(
-                        text = "Selecciona un formato",
+                        text = "Reportes de Clientes / Bancas (PDF)",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = PrimaryBlue
+                    )
+                }
+
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.PictureAsPdf, contentDescription = null, tint = DeepNavy)
+                                Text(
+                                    text = "Lista de Clientes con Balances (${branches.size})",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(start = 12.dp)
+                                )
+                            }
+                            Text(
+                                text = "Reporte PDF con saldos a favor del propietario, déficit operativo y balance neto por banca.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = {
+                                        val pdf = PdfReportGenerator.generateClientsBalancesPdf(activityContext, branches, "Todas")
+                                        PdfReportGenerator.printPdfFile(activityContext, pdf, "Clientes_con_Balances")
+                                    },
+                                    enabled = branches.isNotEmpty(),
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = DeepNavy)
+                                ) {
+                                    Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Imprimir", maxLines = 1, softWrap = false)
+                                }
+                                Button(
+                                    onClick = {
+                                        val pdf = PdfReportGenerator.generateClientsBalancesPdf(activityContext, branches, "Todas")
+                                        PdfReportGenerator.sharePdfViaWhatsApp(
+                                            activityContext,
+                                            pdf,
+                                            "📊 Reporte de Clientes / Bancas con Balances"
+                                        )
+                                    },
+                                    enabled = branches.isNotEmpty(),
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = WhatsAppDarkGreen)
+                                ) {
+                                    Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("WhatsApp PDF", maxLines = 1, softWrap = false)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.PictureAsPdf, contentDescription = null, tint = PrimaryBlue)
+                                Text(
+                                    text = "Lista General de Clientes (${branches.size})",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(start = 12.dp)
+                                )
+                            }
+                            Text(
+                                text = "Directorio PDF de clientes/bancas con código, encargado/titular, teléfono, ruta y cobrador.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = {
+                                        val pdf = PdfReportGenerator.generateClientsDirectoryPdf(activityContext, branches, "Todas")
+                                        PdfReportGenerator.printPdfFile(activityContext, pdf, "Lista_General_Clientes")
+                                    },
+                                    enabled = branches.isNotEmpty(),
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue)
+                                ) {
+                                    Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Imprimir", maxLines = 1, softWrap = false)
+                                }
+                                Button(
+                                    onClick = {
+                                        val pdf = PdfReportGenerator.generateClientsDirectoryPdf(activityContext, branches, "Todas")
+                                        PdfReportGenerator.sharePdfViaWhatsApp(
+                                            activityContext,
+                                            pdf,
+                                            "📋 Listado General de Clientes / Bancas"
+                                        )
+                                    },
+                                    enabled = branches.isNotEmpty(),
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = WhatsAppDarkGreen)
+                                ) {
+                                    Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("WhatsApp PDF", maxLines = 1, softWrap = false)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item {
+                    Text(
+                        text = "Exportar Libro Mayor",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         color = PrimaryBlue
@@ -381,14 +538,14 @@ private fun ExportOptionCard(
     }
 }
 
-private suspend fun writeCsv(context: Context, uri: Uri, entries: List<LedgerEntry>) {
-    val content = buildString {
+internal fun ledgerCsv(entries: List<LedgerEntry>): String =
+    buildString {
         append('\uFEFF')
         appendLine(
             listOf(
                 "ID", "Banca", "Tipo de origen", "ID de origen", "Tipo de asiento",
                 "Importe firmado", "Saldo anterior", "Saldo posterior", "Fecha",
-                "Descripción", "Creado por", "ID de reverso"
+                "Descripción", "Creado por", "ID de reverso", "Origen del dinero"
             ).joinToString(",")
         )
         entries.forEach { entry ->
@@ -405,13 +562,16 @@ private suspend fun writeCsv(context: Context, uri: Uri, entries: List<LedgerEnt
                     entry.businessDate,
                     entry.description,
                     entry.createdBy,
-                    entry.reversalOfEntryId.orEmpty()
+                    entry.reversalOfEntryId.orEmpty(),
+                    entry.fundingSource?.label.orEmpty()
                 ).joinToString(",") { it.toCsvField() }
             )
         }
     }
 
+private suspend fun writeCsv(context: Context, uri: Uri, entries: List<LedgerEntry>) {
     withContext(Dispatchers.IO) {
+        val content = ledgerCsv(entries)
         context.contentResolver.openOutputStream(uri)?.use { output ->
             output.write(content.toByteArray(Charsets.UTF_8))
         } ?: error("No se pudo abrir el archivo seleccionado")
@@ -458,10 +618,11 @@ private suspend fun writePdf(context: Context, uri: Uri, entries: List<LedgerEnt
                 line("No hay movimientos para mostrar.")
             } else {
                 entries.forEachIndexed { index, entry ->
-                    if (y > 750f) startNewPage()
-                    line("${index + 1}. ${entry.businessDate}  |  Banca: ${entry.branchId}", titlePaint)
+                    if (y > 720f) startNewPage()
+                    line("${index + 1}. ${entry.businessDate.substringBefore('T')}  |  Banca: ${entry.branchId}", titlePaint)
                     line("ID: ${entry.id}  |  ${entry.entryType.name}  |  ${entry.signedAmount.toPlainString()}")
                     line("Saldo: ${entry.balanceBefore.toPlainString()} -> ${entry.balanceAfter.toPlainString()}")
+                    entry.fundingSource?.let { line("Origen del dinero: ${it.label}") }
                     wrapText("Descripción: ${entry.description}", 86).forEach { text -> line(text, mutedPaint, 12f) }
                     line("Origen: ${entry.sourceType.name} ${entry.sourceId}  |  Creado por: ${entry.createdBy}", mutedPaint, 18f)
                 }

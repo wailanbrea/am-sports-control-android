@@ -36,6 +36,7 @@ import com.example.btmcontabilidad.ui.screens.CollectionListScreen
 import com.example.btmcontabilidad.ui.screens.DashboardScreen
 import com.example.btmcontabilidad.ui.screens.ExportScreen
 import com.example.btmcontabilidad.ui.screens.LedgerScreen
+import com.example.btmcontabilidad.ui.screens.PeriodicoRiferosScreen
 import com.example.btmcontabilidad.ui.screens.RegisterAdvanceScreen
 import com.example.btmcontabilidad.ui.screens.RegisterCollectionScreen
 import com.example.btmcontabilidad.ui.screens.RegisterExpenseScreen
@@ -137,18 +138,34 @@ fun MainAppShell(onLogout: () -> Unit = {}) {
                     modifier = Modifier.fillMaxSize(),
                     color = androidx.compose.material3.MaterialTheme.colorScheme.background
                 ) {
-                    when (route) {
+                    val restrictedRoute = route is BranchFormRoute || route is RegisterAdvanceRoute ||
+                        route is RegisterManualResultRoute || route is RegisterWeeklySettlementRoute ||
+                        route is RegisterExpenseRoute || route is AdvanceListRoute ||
+                        route is ExportRoute || route is PeriodicoRiferosRoute || route is CollectorDailyReportRoute
+                    if (!isAdmin && restrictedRoute) {
+                            BancasScreen(
+                                onBranchSelected = { branchId -> backStack.add(BranchDetailRoute(branchId)) },
+                                onRegisterCollection = { branchId -> backStack.add(RegisterCollectionRoute(branchId)) },
+                                onTransferToBranch = { branchId -> backStack.add(RegisterMoneyDeliveryRoute(branchId)) }
+                            )
+                    } else when (route) {
                         is DashboardRoute -> DashboardScreen(
                         onNavigateToRegisterCollection = { backStack.add(RegisterCollectionRoute()) },
                         onNavigateToRegisterAdvance = { backStack.add(RegisterAdvanceRoute()) },
                         onNavigateToMoneyDelivery = { backStack.add(RegisterMoneyDeliveryRoute()) },
                         onNavigateToManualResult = { backStack.add(RegisterManualResultRoute()) },
+                        onNavigateToProfit = { backStack.add(RegisterManualResultRoute(initialType = "PROFIT")) },
+                        onNavigateToLoss = { backStack.add(RegisterManualResultRoute(initialType = "LOSS")) },
                         onNavigateToRegisterExpense = { backStack.add(RegisterExpenseRoute()) },
                         onNavigateToCollectors = { backStack.add(CollectorsRoute) },
                         onNavigateToLedger = { backStack.add(LedgerRoute) },
                         onNavigateToBancas = { backStack.add(BancasRoute) },
                         onNavigateToProfile = { backStack.add(ReportsRoute) },
-                        onNavigateToCashBox = { backStack.add(CashBoxRoute()) }
+                        onNavigateToCashBox = { backStack.add(CashBoxRoute()) },
+                        onNavigateToPeriodicoRiferos = { backStack.add(PeriodicoRiferosRoute()) },
+                        onNavigateToCollectorReport = { collectorId, date ->
+                            backStack.add(CollectorDailyReportRoute(collectorId, date))
+                        }
                     )
 
                     is BancasRoute -> BancasScreen(
@@ -162,6 +179,12 @@ fun MainAppShell(onLogout: () -> Unit = {}) {
                         onTransferToBranch = { branchId -> backStack.add(RegisterMoneyDeliveryRoute(branchId)) },
                         onRegisterCommission = { branchId ->
                             backStack.add(RegisterExpenseRoute(initialBranchId = branchId, initialCategoryId = "comision"))
+                        },
+                        onRegisterProfit = { branchId, balance ->
+                            backStack.add(RegisterManualResultRoute(branchId = branchId, previousBalance = balance, initialType = "PROFIT"))
+                        },
+                        onRegisterLoss = { branchId, balance ->
+                            backStack.add(RegisterManualResultRoute(branchId = branchId, previousBalance = balance, initialType = "LOSS"))
                         }
                     )
 
@@ -187,6 +210,12 @@ fun MainAppShell(onLogout: () -> Unit = {}) {
                         },
                         onRegisterCommission = { branchId ->
                             backStack.add(RegisterExpenseRoute(initialBranchId = branchId, initialCategoryId = "comision"))
+                        },
+                        onRegisterProfit = { branchId, balance ->
+                            backStack.add(RegisterManualResultRoute(branchId = branchId, previousBalance = balance, initialType = "PROFIT"))
+                        },
+                        onRegisterLoss = { branchId, balance ->
+                            backStack.add(RegisterManualResultRoute(branchId = branchId, previousBalance = balance, initialType = "LOSS"))
                         }
                     )
 
@@ -202,7 +231,11 @@ fun MainAppShell(onLogout: () -> Unit = {}) {
 
                     is RegisterCollectionRoute -> RegisterCollectionScreen(
                         initialBranchId = route.initialBranchId,
-                        onNavigateBack = { backStack.removeLastOrNull() }
+                        onNavigateBack = { backStack.removeLastOrNull() },
+                        onSwitchToDelivery = { bId ->
+                            backStack.removeLastOrNull()
+                            backStack.add(RegisterMoneyDeliveryRoute(bId))
+                        }
                     )
 
                     is RegisterAdvanceRoute -> RegisterAdvanceScreen(
@@ -213,6 +246,11 @@ fun MainAppShell(onLogout: () -> Unit = {}) {
                     is RegisterManualResultRoute -> RegisterManualResultScreen(
                         branchId = route.branchId,
                         initialBalance = route.previousBalance.toBigDecimalOrNull() ?: BigDecimal.ZERO,
+                        initialType = when (route.initialType) {
+                            "LOSS" -> com.example.btmcontabilidad.ui.viewmodel.ManualResultType.LOSS
+                            "SETTLE_ZERO" -> com.example.btmcontabilidad.ui.viewmodel.ManualResultType.SETTLE_ZERO
+                            else -> com.example.btmcontabilidad.ui.viewmodel.ManualResultType.PROFIT
+                        },
                         onNavigateBack = { backStack.removeLastOrNull() },
                         onNavigateToMoneyDelivery = { bId, suggested, resultId ->
                             backStack.removeLastOrNull()
@@ -220,7 +258,9 @@ fun MainAppShell(onLogout: () -> Unit = {}) {
                         },
                         onSaved = {
                             backStack.removeLastOrNull()
-                            backStack.add(BranchDetailRoute(route.branchId))
+                            if (route.branchId.isNotBlank()) {
+                                backStack.add(BranchDetailRoute(route.branchId, System.currentTimeMillis()))
+                            }
                         }
                     )
 
@@ -228,10 +268,19 @@ fun MainAppShell(onLogout: () -> Unit = {}) {
                         branchId = route.branchId,
                         suggestedAmount = route.suggestedAmount.toBigDecimalOrNull() ?: BigDecimal.ZERO,
                         manualResultId = route.manualResultId,
+                        weeklySettlementId = route.weeklySettlementId,
                         onNavigateBack = { backStack.removeLastOrNull() },
-                        onSaved = {
+                        onSwitchToCollection = { bId ->
                             backStack.removeLastOrNull()
-                            backStack.add(BranchDetailRoute(route.branchId))
+                            backStack.add(RegisterCollectionRoute(bId))
+                        },
+                        onSaved = { savedBranchId ->
+                            backStack.removeLastOrNull()
+                            if (backStack.lastOrNull() is BranchDetailRoute) backStack.removeLastOrNull()
+                            val targetBranchId = savedBranchId.ifBlank { route.branchId }
+                            if (targetBranchId.isNotBlank()) {
+                                backStack.add(BranchDetailRoute(targetBranchId, System.currentTimeMillis()))
+                            }
                         }
                     )
 
@@ -239,8 +288,17 @@ fun MainAppShell(onLogout: () -> Unit = {}) {
                         branchId = route.branchId,
                         previousBalance = route.previousBalance.toBigDecimalOrNull() ?: BigDecimal.ZERO,
                         onNavigateBack = { backStack.removeLastOrNull() },
-                        onSaved = {
+                        onNavigateToMoneyDelivery = { bId, suggested, settlementId ->
                             backStack.removeLastOrNull()
+                            backStack.add(
+                                RegisterMoneyDeliveryRoute(
+                                    branchId = bId,
+                                    suggestedAmount = suggested,
+                                    weeklySettlementId = settlementId
+                                )
+                            )
+                        },
+                        onSaved = {
                             backStack.removeLastOrNull()
                             backStack.add(BranchDetailRoute(route.branchId))
                         }
@@ -260,10 +318,15 @@ fun MainAppShell(onLogout: () -> Unit = {}) {
                         if (!isAdmin) {
                             BancasScreen(
                                 onBranchSelected = { branchId -> backStack.add(BranchDetailRoute(branchId)) },
-                                onRegisterCollection = { branchId -> backStack.add(RegisterCollectionRoute(branchId)) }
+                                onRegisterCollection = { branchId -> backStack.add(RegisterCollectionRoute(branchId)) },
+                                onTransferToBranch = { branchId -> backStack.add(RegisterMoneyDeliveryRoute(branchId)) }
                             )
                         } else {
-                            LedgerScreen()
+                            LedgerScreen(
+                                onNavigateToCollectorReport = { collectorId, date ->
+                                    backStack.add(CollectorDailyReportRoute(collectorId, date))
+                                }
+                            )
                         }
                     }
 
@@ -277,6 +340,7 @@ fun MainAppShell(onLogout: () -> Unit = {}) {
                         onNavigateToExport = { backStack.add(ExportRoute) },
                         onNavigateToCollectors = { backStack.add(CollectorsRoute) },
                         onNavigateToExpense = { backStack.add(RegisterExpenseRoute()) },
+                        onNavigateToPeriodicoRiferos = { backStack.add(PeriodicoRiferosRoute()) },
                         onLogout = onLogout
                     )
 
@@ -284,11 +348,34 @@ fun MainAppShell(onLogout: () -> Unit = {}) {
                         if (!isAdmin) {
                             BancasScreen(
                                 onBranchSelected = { branchId -> backStack.add(BranchDetailRoute(branchId)) },
-                                onRegisterCollection = { branchId -> backStack.add(RegisterCollectionRoute(branchId)) }
+                                onRegisterCollection = { branchId -> backStack.add(RegisterCollectionRoute(branchId)) },
+                                onTransferToBranch = { branchId -> backStack.add(RegisterMoneyDeliveryRoute(branchId)) }
                             )
                         } else {
                             com.example.btmcontabilidad.ui.screens.CollectorsScreen(
-                                onNavigateBack = { backStack.removeLastOrNull() }
+                                onNavigateBack = { backStack.removeLastOrNull() },
+                                onNavigateToDailyReport = { collectorId ->
+                                    backStack.add(CollectorDailyReportRoute(collectorId))
+                                }
+                            )
+                        }
+                    }
+
+                    is CollectorDailyReportRoute -> {
+                        if (!isAdmin) {
+                            BancasScreen(
+                                onBranchSelected = { branchId -> backStack.add(BranchDetailRoute(branchId)) },
+                                onRegisterCollection = { branchId -> backStack.add(RegisterCollectionRoute(branchId)) },
+                                onTransferToBranch = { branchId -> backStack.add(RegisterMoneyDeliveryRoute(branchId)) }
+                            )
+                        } else {
+                            com.example.btmcontabilidad.ui.screens.CollectorDailyReportScreen(
+                                collectorId = route.collectorId,
+                                initialDate = route.initialDate,
+                                onNavigateBack = { backStack.removeLastOrNull() },
+                                onRegisterCollection = { branchId ->
+                                    backStack.add(RegisterCollectionRoute(branchId))
+                                }
                             )
                         }
                     }
@@ -297,7 +384,8 @@ fun MainAppShell(onLogout: () -> Unit = {}) {
                         if (!isAdmin) {
                             BancasScreen(
                                 onBranchSelected = { branchId -> backStack.add(BranchDetailRoute(branchId)) },
-                                onRegisterCollection = { branchId -> backStack.add(RegisterCollectionRoute(branchId)) }
+                                onRegisterCollection = { branchId -> backStack.add(RegisterCollectionRoute(branchId)) },
+                                onTransferToBranch = { branchId -> backStack.add(RegisterMoneyDeliveryRoute(branchId)) }
                             )
                         } else {
                             CashBoxScreen(
@@ -311,7 +399,8 @@ fun MainAppShell(onLogout: () -> Unit = {}) {
                         if (!isAdmin) {
                             BancasScreen(
                                 onBranchSelected = { branchId -> backStack.add(BranchDetailRoute(branchId)) },
-                                onRegisterCollection = { branchId -> backStack.add(RegisterCollectionRoute(branchId)) }
+                                onRegisterCollection = { branchId -> backStack.add(RegisterCollectionRoute(branchId)) },
+                                onTransferToBranch = { branchId -> backStack.add(RegisterMoneyDeliveryRoute(branchId)) }
                             )
                         } else {
                             ExportScreen(
@@ -325,6 +414,11 @@ fun MainAppShell(onLogout: () -> Unit = {}) {
                         initialCategoryId = route.initialCategoryId,
                         onNavigateBack = { backStack.removeLastOrNull() },
                         onSaved = { backStack.removeLastOrNull() }
+                    )
+
+                    is PeriodicoRiferosRoute -> PeriodicoRiferosScreen(
+                        initialBranchId = route.initialBranchId,
+                        onNavigateBack = { backStack.removeLastOrNull() }
                     )
 
                 }

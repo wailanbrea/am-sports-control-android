@@ -16,7 +16,7 @@ import java.math.BigDecimal
 enum class BranchFilterTab(val label: String) {
     TODAS("Todas"),
     POR_COBRAR("Por cobrar"),
-    POR_ENVIAR("Por enviar"),
+    POR_ENVIAR("Con déficit"),
     SALDADAS("Saldadas"),
     INACTIVAS("Inactivas")
 }
@@ -98,19 +98,14 @@ class BranchesViewModel(
                             cntInactivas++
                             continue
                         }
-                        val rounded = FinancialCalculator.roundMoney(b.currentBalance)
-                        when {
-                            rounded > BigDecimal.ZERO -> {
-                                porCobrar = porCobrar.add(rounded)
-                                cntPorCobrar++
-                            }
-                            rounded < BigDecimal.ZERO -> {
-                                porEnviar = porEnviar.add(rounded.abs())
-                                cntPorEnviar++
-                            }
-                            else -> {
-                                cntSaldadas++
-                            }
+                        val ownerBalance = FinancialCalculator.roundMoney(b.ownerBalance)
+                        val operatingDeficit = FinancialCalculator.roundMoney(b.operatingDeficit)
+                        porCobrar = porCobrar.add(ownerBalance)
+                        porEnviar = porEnviar.add(operatingDeficit)
+                        if (ownerBalance > BigDecimal.ZERO) cntPorCobrar++
+                        if (operatingDeficit > BigDecimal.ZERO) cntPorEnviar++
+                        if (ownerBalance.signum() == 0 && operatingDeficit.signum() == 0) {
+                            cntSaldadas++
                         }
                     }
 
@@ -178,8 +173,6 @@ class BranchesViewModel(
         val query = state.searchQuery.trim().lowercase()
 
         val filtered = state.branches.filter { branch ->
-            val rounded = FinancialCalculator.roundMoney(branch.currentBalance)
-
             // Los cobradores ven únicamente las bancas activas que tengan asignadas (filtradas por backend)
             if (!state.isAdmin) {
                 if (branch.status != BranchStatus.ACTIVE) {
@@ -195,9 +188,9 @@ class BranchesViewModel(
 
             val matchesTab = when (state.selectedTab) {
                 BranchFilterTab.TODAS -> true
-                BranchFilterTab.POR_COBRAR -> branch.status == BranchStatus.ACTIVE && rounded > BigDecimal.ZERO
-                BranchFilterTab.POR_ENVIAR -> branch.status == BranchStatus.ACTIVE && rounded < BigDecimal.ZERO
-                BranchFilterTab.SALDADAS -> branch.status == BranchStatus.ACTIVE && rounded.compareTo(BigDecimal.ZERO) == 0
+                BranchFilterTab.POR_COBRAR -> branch.status == BranchStatus.ACTIVE && branch.ownerBalance > BigDecimal.ZERO
+                BranchFilterTab.POR_ENVIAR -> branch.status == BranchStatus.ACTIVE && branch.operatingDeficit > BigDecimal.ZERO
+                BranchFilterTab.SALDADAS -> branch.status == BranchStatus.ACTIVE && branch.ownerBalance.signum() == 0 && branch.operatingDeficit.signum() == 0
                 BranchFilterTab.INACTIVAS -> branch.status == BranchStatus.INACTIVE
             }
 

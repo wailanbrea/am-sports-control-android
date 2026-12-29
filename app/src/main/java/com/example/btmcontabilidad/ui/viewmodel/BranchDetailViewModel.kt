@@ -95,11 +95,9 @@ class BranchDetailViewModel(
                     flowOf(emptyList())
                 }
 
-                val deliveriesFlow = if (isAdmin) {
+                val deliveriesFlow = run {
                     repositoryContainer.moneyDeliveryRepository.getDeliveries(branchId = branchId)
                         .catch { emit(MoneyDeliveriesSummary(emptyList(), BigDecimal.ZERO)) }
-                } else {
-                    flowOf(MoneyDeliveriesSummary(emptyList(), BigDecimal.ZERO))
                 }
 
                 combine(

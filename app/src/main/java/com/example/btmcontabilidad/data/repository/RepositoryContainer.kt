@@ -16,7 +16,7 @@ import com.example.btmcontabilidad.domain.repository.WeeklySettlementRepository
 class RepositoryContainer(
     context: Context
 ) {
-    private val provider = BackendApiProvider(context)
+    val provider = BackendApiProvider(context)
     val branchRepository: BranchRepository = BackendBranchRepository(provider)
     val ledgerRepository: LedgerRepository = BackendLedgerRepository(provider)
     val collectionRepository: CollectionRepository = BackendCollectionRepository(provider)
@@ -30,6 +30,7 @@ class RepositoryContainer(
     val isAdmin: Boolean get() = provider.isAdmin
     val isCollector: Boolean get() = provider.isCollector
     fun currentUserRole(): String = provider.currentUserRole()
+    val currentCompanyName: String get() = provider.currentCompanyName()
 
     fun clearCaches() {
         (branchRepository as? BackendBranchRepository)?.invalidateCache()

@@ -5,9 +5,11 @@ import androidx.lifecycle.viewModelScope
 import com.example.btmcontabilidad.data.repository.RepositoryContainer
 import com.example.btmcontabilidad.domain.calculator.FinancialCalculator
 import com.example.btmcontabilidad.domain.model.Branch
+import com.example.btmcontabilidad.domain.model.DeliveryFundingSource
 import com.example.btmcontabilidad.domain.model.LedgerEntry
 import com.example.btmcontabilidad.domain.model.LedgerEntryType
 import com.example.btmcontabilidad.domain.model.LedgerSourceType
+import com.example.btmcontabilidad.domain.model.isCollectorMovement
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -19,6 +21,7 @@ import java.math.BigDecimal
 enum class LedgerTypeFilter(val label: String) {
     ALL("Todas"),
     COLLECTION("Cobros"),
+    MONEY_DELIVERY("Entregas"),
     ADVANCE("Adelantos")
 }
 
@@ -28,13 +31,29 @@ data class LedgerUiState(
     val actionSuccessMessage: String? = null,
     val entries: List<LedgerEntry> = emptyList(),
     val filteredEntries: List<LedgerEntry> = emptyList(),
+    val collectorEntries: List<LedgerEntry> = emptyList(),
     val selectedTypeFilter: LedgerTypeFilter = LedgerTypeFilter.ALL,
     val selectedBranchId: String? = null,
     val searchQuery: String = "",
     val totalDebits: BigDecimal = BigDecimal.ZERO,
     val totalCredits: BigDecimal = BigDecimal.ZERO,
     val branchesMap: Map<String, Branch> = emptyMap()
-)
+) {
+    fun filteredDeliveryTotals(): Map<DeliveryFundingSource, BigDecimal> {
+        // Al buscar un asiento, tomar la entrega completa sin incluir cobros con el mismo ID.
+        val matching = filteredEntries.filter { it.sourceType == LedgerSourceType.MONEY_DELIVERY }
+            .map { it.branchId to it.sourceId }.toSet()
+        val totals = DeliveryFundingSource.entries.associateWith { BigDecimal.ZERO }.toMutableMap()
+        for (entry in entries) {
+            if (entry.sourceType != LedgerSourceType.MONEY_DELIVERY || entry.reversed ||
+                entry.reversalOfEntryId != null || (entry.branchId to entry.sourceId) !in matching
+            ) continue
+            val source = entry.fundingSource ?: DeliveryFundingSource.CASH_BOX
+            totals[source] = totals.getValue(source) + entry.signedAmount.abs()
+        }
+        return totals
+    }
+}
 
 class LedgerViewModel(
     private val repositoryContainer: RepositoryContainer = RepositoryContainer.Instance
@@ -83,9 +102,12 @@ class LedgerViewModel(
                         }
                     }
 
+                    val collectorList = entryList.filter { it.isCollectorMovement() }
+
                     val updatedState = _uiState.value.copy(
                         isLoading = false,
                         entries = entryList,
+                        collectorEntries = collectorList,
                         branchesMap = branchesMap,
                         totalDebits = FinancialCalculator.roundMoney(debits),
                         totalCredits = FinancialCalculator.roundMoney(credits)
@@ -132,11 +154,15 @@ class LedgerViewModel(
                     return@launch
                 }
 
+                val delivery = _uiState.value.entries.firstOrNull { it.id == entryId && it.fundingSource != null }
                 repositoryContainer.reverseLedgerEntry(entryId, reason, reversedBy)
-
+                repositoryContainer.clearCaches()
+                loadJob?.cancel()
+                loadLedgerEntries()
                 _uiState.update {
                     it.copy(
-                        actionSuccessMessage = "Transacción $entryId anulada y reversada exitosamente"
+                        actionSuccessMessage = if (delivery != null) "Entrega #${delivery.sourceId} anulada."
+                            else "Transacción #$entryId anulada."
                     )
                 }
             } catch (e: Exception) {
@@ -158,12 +184,14 @@ class LedgerViewModel(
             val matchesType = when (state.selectedTypeFilter) {
                 LedgerTypeFilter.ALL -> true
                 LedgerTypeFilter.COLLECTION -> entry.sourceType == LedgerSourceType.COLLECTION
+                LedgerTypeFilter.MONEY_DELIVERY -> entry.sourceType == LedgerSourceType.MONEY_DELIVERY
                 LedgerTypeFilter.ADVANCE -> entry.sourceType == LedgerSourceType.ADVANCE
             }
 
             val matchesQuery = query.isBlank() ||
                     entry.id.lowercase().contains(query) ||
                     entry.description.lowercase().contains(query) ||
+                    entry.fundingSource?.label?.contains(query, ignoreCase = true) == true ||
                     entry.branchId.lowercase().contains(query) ||
                     entry.createdBy.lowercase().contains(query)
 

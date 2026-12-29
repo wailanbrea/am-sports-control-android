@@ -13,6 +13,11 @@ object FinancialCalculator {
 
     val ZERO: BigDecimal = BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP)
 
+    fun calculateCommission(amount: BigDecimal, ratePercent: BigDecimal): BigDecimal {
+        if (amount <= BigDecimal.ZERO || ratePercent <= BigDecimal.ZERO) return BigDecimal.ZERO
+        return amount.multiply(ratePercent).divide(BigDecimal(100), 2, RoundingMode.HALF_UP)
+    }
+
     fun roundMoney(amount: BigDecimal): BigDecimal {
         return amount.setScale(2, RoundingMode.HALF_UP)
     }
